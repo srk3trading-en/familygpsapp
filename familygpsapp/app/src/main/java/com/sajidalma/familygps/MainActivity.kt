@@ -49,9 +49,9 @@ class MainActivity : AppCompatActivity() {
         const val MODE_HOME = "Home"
         private const val PREFS_NAME = "srk_gps_offline_prefs"
         private const val KEY_OFFLINE_QUEUE = "offline_queue_json"
-        private const val DESKTOP_BASE_URL = "http://192.168.1.3:8085"
+        private const val DESKTOP_BASE_URL = "http://192.168.1.2:8085"
         private const val DESKTOP_SYNC_URL = "$DESKTOP_BASE_URL/api/sync"
-        private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker-return"
+        private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker_return"
         private const val DESKTOP_HEALTH_URL = "$DESKTOP_BASE_URL/health"
         private const val SYNC_BATCH_SIZE = 25
     }
@@ -87,10 +87,29 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun postBatch(records: JSONArray, timeoutMs: Int = 8000): Boolean {
+        fun postBatch(records: JSONArray, telemetryToken: String = "", timeoutMs: Int = 8000): Boolean {
             if (records.length() == 0) return true
             var conn: HttpURLConnection? = null
             return try {
+                val payloadToSend = if (telemetryToken.isNotBlank()) {
+                    val enriched = JSONArray()
+                    for (i in 0 until records.length()) {
+                        val item = records.optJSONObject(i)
+                        if (item != null) {
+                            val copy = JSONObject(item.toString())
+                            if (copy.optString("telemetry_token").isBlank()) {
+                                copy.put("telemetry_token", telemetryToken)
+                            }
+                            enriched.put(copy)
+                        } else {
+                            enriched.put(records.get(i))
+                        }
+                    }
+                    enriched
+                } else {
+                    records
+                }
+
                 val url = URL(DESKTOP_SYNC_URL)
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
@@ -100,10 +119,13 @@ class MainActivity : AppCompatActivity() {
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Connection", "close")
+                    if (telemetryToken.isNotBlank()) {
+                        setRequestProperty("X-Telemetry-Token", telemetryToken)
+                    }
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(records.toString())
+                    writer.write(payloadToSend.toString())
                     writer.flush()
                 }
 
@@ -130,9 +152,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun postBookerReturn(returnPayload: JSONObject, timeoutMs: Int = 6000): Boolean {
+        fun postBookerReturn(returnPayload: JSONObject, telemetryToken: String = "", timeoutMs: Int = 6000): Boolean {
             var conn: HttpURLConnection? = null
             return try {
+                val bodyJson = JSONObject(returnPayload.toString()).apply {
+                    if (telemetryToken.isNotBlank() && optString("telemetry_token").isBlank()) {
+                        put("telemetry_token", telemetryToken)
+                    }
+                }
                 val url = URL(DESKTOP_BOOKER_RETURN_URL)
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
@@ -142,10 +169,13 @@ class MainActivity : AppCompatActivity() {
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Connection", "close")
+                    if (telemetryToken.isNotBlank()) {
+                        setRequestProperty("X-Telemetry-Token", telemetryToken)
+                    }
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(returnPayload.toString())
+                    writer.write(bodyJson.toString())
                     writer.flush()
                 }
 
@@ -442,6 +472,7 @@ class MainActivity : AppCompatActivity() {
                     putExtra(LocationService.EXTRA_DEVICE_ID, rawId)
                     putExtra(LocationService.EXTRA_USER_ID, rawId)
                     putExtra(LocationService.EXTRA_TOKEN, activeToken)
+                    putExtra(LocationService.EXTRA_TELEMETRY_TOKEN, activeToken)
                     putExtra(LocationService.EXTRA_MODE, selectedMode.lowercase(Locale.US))
                     putExtra(LocationService.EXTRA_STEPS_FROM_OFFICE, 0)
                     putExtra(LocationService.EXTRA_DWELL_MINUTES, 0)
@@ -493,12 +524,13 @@ class MainActivity : AppCompatActivity() {
                     put("user_id", sessionUser)
                     put("device_id", sessionUser)
                     put("token", sessionTok)
+                    put("telemetry_token", sessionTok)
                     put("destination", "Main Depot / Return Zone")
                     put("auto_disconnected", true)
                     put("summary", summary)
                 }
                 Thread {
-                    DesktopSyncClient.postBookerReturn(returnPayload)
+                    DesktopSyncClient.postBookerReturn(returnPayload, sessionTok)
                 }.start()
             }
 
@@ -508,6 +540,7 @@ class MainActivity : AppCompatActivity() {
                     putExtra(LocationService.EXTRA_USER_ID, sessionUser)
                     putExtra(LocationService.EXTRA_DEVICE_ID, sessionUser)
                     putExtra(LocationService.EXTRA_TOKEN, sessionTok)
+                    putExtra(LocationService.EXTRA_TELEMETRY_TOKEN, sessionTok)
                     putExtra(LocationService.EXTRA_DESTINATION, "Main Depot / Return Zone")
                 }
                 startService(returnIntent)
@@ -616,6 +649,7 @@ class MainActivity : AppCompatActivity() {
     private fun captureAndProcessTelemetry() {
         val currentMode = activeSessionMode ?: selectedMode
         val currentId = activeSessionId ?: ""
+        val currentTok = activeToken ?: ""
         val now = Date()
         val nowTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(now)
         val shortTime = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(now)
@@ -631,7 +665,8 @@ class MainActivity : AppCompatActivity() {
             put("device_id", currentId)
             put("deviceId", currentId)
             put("mode", currentMode.lowercase(Locale.US))
-            put("token", activeToken ?: "")
+            put("token", currentTok)
+            put("telemetry_token", currentTok)
             put("lat", lastKnownLocation?.latitude ?: 0.0)
             put("lng", lastKnownLocation?.longitude ?: 0.0)
             put("bearing", lastKnownLocation?.bearing ?: 0f)
@@ -680,8 +715,10 @@ class MainActivity : AppCompatActivity() {
             remaining.put(arr.get(i))
         }
 
+        val tokenToSend = activeToken ?: ""
+
         Thread {
-            val success = DesktopSyncClient.postBatch(batch)
+            val success = DesktopSyncClient.postBatch(batch, tokenToSend)
             runOnUiThread {
                 isServerConnected = success
                 if (success) {
