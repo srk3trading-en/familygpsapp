@@ -858,9 +858,9 @@ class MainActivity : AppCompatActivity() {
 
         tvBatteryInfo?.text = "Battery: $batteryText | Stay Log: Active"
         tvStayAndDirection?.text = if (queued > 0) {
-            "Direction / Route: $gpsSummary | Queued: $queued | Dwell:${dwellMins}m"
+            "Direction / Route: $gpsSummary | Queued: $queued | Dwell: ${dwellMins}m"
         } else {
-            "Direction / Route: $gpsSummary | Dwell:${dwellMins}m"
+            "Direction / Route: $gpsSummary | Dwell: ${dwellMins}m"
         }
     }
 
@@ -904,7 +904,7 @@ class MainActivity : AppCompatActivity() {
         statusBanner?.setBackgroundColor(Color.parseColor("#B71C1C"))
         tvGpsStatus?.text = "GPS: DISCONNECTED ($selectedMode)"
         tvStatusDetail?.text = detailText
-        tvTokenLogInfo?.text = "Token Audit: Ready ($systemName -$selectedMode)"
+        tvTokenLogInfo?.text = "Token Audit: Ready ($systemName - $selectedMode)"
     }
 
     private fun requestRequiredPermissionsIfNeeded() {
@@ -1087,3 +1087,28 @@ class MainActivity : AppCompatActivity() {
             repeatMode = ValueAnimator.RESTART
         }
         radarPulseAnimator = AnimatorSet().apply {
+            playTogether(scaleX, scaleY, alpha)
+            start()
+        }
+    }
+
+    private fun stopRadarPulse() {
+        radarPulseAnimator?.cancel()
+        radarPulseAnimator = null
+        ivRadarSignal?.scaleX = 1f
+        ivRadarSignal?.scaleY = 1f
+        ivRadarSignal?.alpha = 0f
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        uiHandler.removeCallbacks(syncTicker)
+        stopGpsUpdates()
+        try {
+            networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {
+        }
+        stopSpin3D()
+        stopRadarPulse()
+    }
+}
