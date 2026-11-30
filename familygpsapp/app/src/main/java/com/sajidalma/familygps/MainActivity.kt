@@ -472,7 +472,7 @@ class MainActivity : AppCompatActivity() {
                     putExtra(LocationService.EXTRA_DEVICE_ID, rawId)
                     putExtra(LocationService.EXTRA_USER_ID, rawId)
                     putExtra(LocationService.EXTRA_TOKEN, activeToken)
-                    putExtra(LocationService.EXTRA_TELEMETRY_TOKEN, activeToken)
+                    putExtra("EXTRA_TELEMETRY_TOKEN", activeToken)
                     putExtra(LocationService.EXTRA_MODE, selectedMode.lowercase(Locale.US))
                     putExtra(LocationService.EXTRA_STEPS_FROM_OFFICE, 0)
                     putExtra(LocationService.EXTRA_DWELL_MINUTES, 0)
@@ -540,7 +540,7 @@ class MainActivity : AppCompatActivity() {
                     putExtra(LocationService.EXTRA_USER_ID, sessionUser)
                     putExtra(LocationService.EXTRA_DEVICE_ID, sessionUser)
                     putExtra(LocationService.EXTRA_TOKEN, sessionTok)
-                    putExtra(LocationService.EXTRA_TELEMETRY_TOKEN, sessionTok)
+                    putExtra("EXTRA_TELEMETRY_TOKEN", sessionTok)
                     putExtra(LocationService.EXTRA_DESTINATION, "Main Depot / Return Zone")
                 }
                 startService(returnIntent)
