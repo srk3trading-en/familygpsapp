@@ -24,6 +24,7 @@ class LocationService : Service() {
         const val EXTRA_DEVICE_ID = "DEVICE_ID"
         const val EXTRA_USER_ID = "USER_ID"
         const val EXTRA_TOKEN = "TOKEN"
+        const val EXTRA_TELEMETRY_TOKEN = "TELEMETRY_TOKEN"
         const val EXTRA_MODE = "MODE"
         const val EXTRA_STEPS_FROM_OFFICE = "STEPS_FROM_OFFICE"
         const val EXTRA_DWELL_MINUTES = "DWELL_MINUTES"
@@ -33,9 +34,9 @@ class LocationService : Service() {
         const val ACTION_BOOKER_RETURN = "com.sajidalam.familygps.ACTION_BOOKER_RETURN"
         const val ACTION_AUTO_DISCONNECT = "com.sajidalam.familygps.ACTION_AUTO_DISCONNECT"
 
-        private const val BASE_URL = "http://192.168.1.3:8085"
+        private const val BASE_URL = "http://192.168.1.2:8085"
         private const val SYNC_ENDPOINT = "$BASE_URL/api/sync"
-        private const val BOOKER_RETURN_ENDPOINT = "$BASE_URL/api/booker-return"
+        private const val BOOKER_RETURN_ENDPOINT = "$BASE_URL/api/booker_return"
         private const val BUFFER_FILE_NAME = "srk3_offline_buffer.json"
         private const val CHANNEL_ID = "GPS_CHANNEL"
     }
@@ -46,6 +47,7 @@ class LocationService : Service() {
     private var currentDeviceId: String = "android-unit-01"
     private var currentUserId: String = "shahid"
     private var currentToken: String = "SRK3-SHAHIDFARO-213653-5510"
+    private var currentTelemetryToken: String = ""
     private var currentMode: String = "office"
     private var stepsFromOffice: Int = 0
     private var dwellMinutes: Int = 0
@@ -62,10 +64,21 @@ class LocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        currentDeviceId = intent?.getStringExtra(EXTRA_DEVICE_ID) ?: currentDeviceId
-        currentUserId = intent?.getStringExtra(EXTRA_USER_ID) ?: currentDeviceId
-        currentToken = intent?.getStringExtra(EXTRA_TOKEN) ?: currentToken
-        currentMode = intent?.getStringExtra(EXTRA_MODE) ?: currentMode
+        currentDeviceId = intent?.getStringExtra(EXTRA_DEVICE_ID)
+            ?: intent?.getStringExtra("EXTRA_DEVICE_ID")
+            ?: currentDeviceId
+        currentUserId = intent?.getStringExtra(EXTRA_USER_ID)
+            ?: intent?.getStringExtra("EXTRA_USER_ID")
+            ?: currentDeviceId
+        currentToken = intent?.getStringExtra(EXTRA_TOKEN)
+            ?: intent?.getStringExtra("EXTRA_TOKEN")
+            ?: currentToken
+        currentTelemetryToken = intent?.getStringExtra(EXTRA_TELEMETRY_TOKEN)
+            ?: intent?.getStringExtra("EXTRA_TELEMETRY_TOKEN")
+            ?: currentTelemetryToken
+        currentMode = intent?.getStringExtra(EXTRA_MODE)
+            ?: intent?.getStringExtra("EXTRA_MODE")
+            ?: currentMode
         stepsFromOffice = intent?.getIntExtra(EXTRA_STEPS_FROM_OFFICE, stepsFromOffice) ?: stepsFromOffice
         dwellMinutes = intent?.getIntExtra(EXTRA_DWELL_MINUTES, dwellMinutes) ?: dwellMinutes
         currentStatus = intent?.getStringExtra(EXTRA_STATUS) ?: currentStatus
@@ -74,8 +87,10 @@ class LocationService : Service() {
         startForeground(1, notification)
 
         when (intent?.action) {
-            ACTION_BOOKER_RETURN -> {
-                val destination = intent.getStringExtra(EXTRA_DESTINATION) ?: "Main Depot / Return Zone"
+            ACTION_BOOKER_RETURN, "ACTION_BOOKER_RETURN" -> {
+                val destination = intent.getStringExtra(EXTRA_DESTINATION)
+                    ?: intent.getStringExtra("EXTRA_DESTINATION")
+                    ?: "Main Depot / Return Zone"
                 handleBookerReturnAndAutoDisconnect(destination)
                 return START_NOT_STICKY
             }
@@ -121,6 +136,9 @@ class LocationService : Service() {
                     put("user_id", currentUserId)
                     put("device_id", currentDeviceId)
                     put("token", currentToken)
+                    if (currentTelemetryToken.isNotBlank()) {
+                        put("telemetry_token", currentTelemetryToken)
+                    }
                     put("mode", currentMode)
                     put("steps_from_office", stepsFromOffice)
                     put("gps_connected", gpsConnected)
@@ -187,6 +205,9 @@ class LocationService : Service() {
             put("user_id", currentUserId)
             put("device_id", currentDeviceId)
             put("token", currentToken)
+            if (currentTelemetryToken.isNotBlank()) {
+                put("telemetry_token", currentTelemetryToken)
+            }
             put("destination", destination)
             put("auto_disconnected", true)
             put("summary", summary)
@@ -296,6 +317,11 @@ class LocationService : Service() {
                 readTimeout = 6000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Connection", "close")
+                if (currentTelemetryToken.isNotBlank()) {
+                    setRequestProperty("X-Telemetry-Token", currentTelemetryToken)
+                }
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
