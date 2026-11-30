@@ -49,10 +49,13 @@ class MainActivity : AppCompatActivity() {
         const val MODE_HOME = "Home"
         private const val PREFS_NAME = "srk_gps_offline_prefs"
         private const val KEY_OFFLINE_QUEUE = "offline_queue_json"
-        private const val DESKTOP_BASE_URL = "http://192.168.1.3:8085"
+        private const val KEY_TELEMETRY_TOKEN = "telemetry_token"
+
+        // Local updated IP: 192.168.1.2:8085 (update to AWS public URL/IP when deploying to cloud)
+        private const val DESKTOP_BASE_URL = "http://192.168.1.2:8085"
         private const val DESKTOP_SYNC_URL = "$DESKTOP_BASE_URL/api/sync"
-        private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker-return"
-        private const val DESKTOP_HEALTH_URL = "$DESKTOP_BASE_URL/health"
+        private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker_return"
+        private const val DESKTOP_STATUS_URL = "$DESKTOP_BASE_URL/api/status"
         private const val SYNC_BATCH_SIZE = 25
     }
 
@@ -60,7 +63,7 @@ class MainActivity : AppCompatActivity() {
         fun isServerReachable(timeoutMs: Int = 2500): Boolean {
             var conn: HttpURLConnection? = null
             return try {
-                val url = URL(DESKTOP_HEALTH_URL)
+                val url = URL(DESKTOP_STATUS_URL)
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = timeoutMs
@@ -87,7 +90,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun postBatch(records: JSONArray, timeoutMs: Int = 8000): Boolean {
+        fun postBatch(records: JSONArray, telemetryToken: String = "", timeoutMs: Int = 8000): Boolean {
             if (records.length() == 0) return true
             var conn: HttpURLConnection? = null
             return try {
@@ -100,10 +103,20 @@ class MainActivity : AppCompatActivity() {
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Connection", "close")
+                    if (telemetryToken.isNotBlank()) {
+                        setRequestProperty("X-Telemetry-Token", telemetryToken)
+                    }
+                }
+
+                val payloadObj = JSONObject().apply {
+                    put("logs", records)
+                    if (telemetryToken.isNotBlank()) {
+                        put("telemetry_token", telemetryToken)
+                    }
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(records.toString())
+                    writer.write(payloadObj.toString())
                     writer.flush()
                 }
 
@@ -130,9 +143,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun postBookerReturn(returnPayload: JSONObject, timeoutMs: Int = 6000): Boolean {
+        fun postBookerReturn(returnPayload: JSONObject, telemetryToken: String = "", timeoutMs: Int = 6000): Boolean {
             var conn: HttpURLConnection? = null
             return try {
+                if (telemetryToken.isNotBlank() && !returnPayload.has("telemetry_token")) {
+                    returnPayload.put("telemetry_token", telemetryToken)
+                }
                 val url = URL(DESKTOP_BOOKER_RETURN_URL)
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
@@ -142,6 +158,9 @@ class MainActivity : AppCompatActivity() {
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Connection", "close")
+                    if (telemetryToken.isNotBlank()) {
+                        setRequestProperty("X-Telemetry-Token", telemetryToken)
+                    }
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -263,6 +282,12 @@ class MainActivity : AppCompatActivity() {
         val btnStartTracking = findViewById<Button>(R.id.btnStartTracking)
         val btnStopTracking = findViewById<Button>(R.id.btnStopTracking)
 
+        // Pre-fill saved telemetry token if user previously pasted/verified one
+        val savedTelemToken = getSavedTelemetryToken()
+        if (savedTelemToken.isNotBlank()) {
+            etToken.setText(savedTelemToken)
+        }
+
         requestRequiredPermissionsIfNeeded()
         registerNetworkMonitor()
         checkServerStatusAsync()
@@ -322,6 +347,15 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+            if (!clipText.isNullOrEmpty() && !usedTokens.contains(clipText)) {
+                etToken.setText(clipText)
+                saveTelemetryToken(clipText)
+                tokenLogView.text = "Token Audit: Token pasted from clipboard"
+                return@setOnClickListener
+            }
+
             if (generatedToken.isBlank()) {
                 generatedToken = generateLocalToken(rawId, selectedMode)
             }
@@ -331,17 +365,10 @@ class MainActivity : AppCompatActivity() {
                 etToken.setText(generatedToken)
                 tokenLogView.text = "Token Audit: $selectedMode token pasted"
             } else {
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
-                if (!clipText.isNullOrEmpty() && !usedTokens.contains(clipText)) {
-                    etToken.setText(clipText)
-                    tokenLogView.text = "Token Audit: Clipboard token pasted"
-                } else {
-                    generatedToken = generateLocalToken(rawId, selectedMode)
-                    tvReceivedToken.text = generatedToken
-                    etToken.setText(generatedToken)
-                    tokenLogView.text = "Token Audit: Fresh single-use $selectedMode token pasted"
-                }
+                generatedToken = generateLocalToken(rawId, selectedMode)
+                tvReceivedToken.text = generatedToken
+                etToken.setText(generatedToken)
+                tokenLogView.text = "Token Audit: Fresh single-use $selectedMode token pasted"
             }
         }
 
@@ -376,12 +403,12 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
+            saveTelemetryToken(tokenValue)
             usedTokens.add(tokenValue)
             activeToken = tokenValue
             isTokenActivated = true
             generatedToken = ""
 
-            etToken.text.clear()
             tvReceivedToken.text = "$systemName ($selectedMode) Token Ready"
 
             val currentTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
@@ -389,6 +416,7 @@ class MainActivity : AppCompatActivity() {
             tvStatusDetail?.text = "$label | Token Verified"
             tokenLogView.text = "Token Audit: Verified at $currentTime ($selectedMode)"
             lastSyncView.text = "Last Sync: $currentTime"
+            checkServerStatusAsync()
         }
 
         btnStartTracking.setOnClickListener {
@@ -407,15 +435,19 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
+            val typedToken = etToken.text.toString().trim()
+            if (typedToken.isNotEmpty()) {
+                saveTelemetryToken(typedToken)
+            }
+
             val currentTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
             if (!isTokenActivated || activeToken.isNullOrBlank()) {
-                val freshToken = generateLocalToken(rawId, selectedMode)
-                usedTokens.add(freshToken)
-                activeToken = freshToken
+                val chosenToken = if (typedToken.isNotEmpty()) typedToken else generateLocalToken(rawId, selectedMode)
+                usedTokens.add(chosenToken)
+                activeToken = chosenToken
                 isTokenActivated = true
                 generatedToken = ""
-                etToken.text.clear()
                 tvReceivedToken.text = "$systemName ($selectedMode) Active Session Locked"
                 tokenLogView.text = "Token Audit: Auto-activated at $currentTime ($selectedMode)"
             }
@@ -438,14 +470,16 @@ class MainActivity : AppCompatActivity() {
             applyVisualState()
 
             try {
-                val serviceIntent = Intent(this, LocationService::class.java).apply {
-                    putExtra(LocationService.EXTRA_DEVICE_ID, rawId)
-                    putExtra(LocationService.EXTRA_USER_ID, rawId)
-                    putExtra(LocationService.EXTRA_TOKEN, activeToken)
-                    putExtra(LocationService.EXTRA_MODE, selectedMode.lowercase(Locale.US))
-                    putExtra(LocationService.EXTRA_STEPS_FROM_OFFICE, 0)
-                    putExtra(LocationService.EXTRA_DWELL_MINUTES, 0)
-                    putExtra(LocationService.EXTRA_STATUS, "moving")
+                val serviceIntent = Intent(this, LocationSyncService::class.java).apply {
+                    putExtra("EXTRA_DEVICE_ID", rawId)
+                    putExtra("EXTRA_USER_ID", rawId)
+                    putExtra("EXTRA_TOKEN", activeToken)
+                    putExtra("EXTRA_TELEMETRY_TOKEN", getEffectiveTelemetryToken())
+                    putExtra("EXTRA_MODE", selectedMode.lowercase(Locale.US))
+                    putExtra("EXTRA_SERVER_URL", DESKTOP_BASE_URL)
+                    putExtra("EXTRA_STEPS_FROM_OFFICE", 0)
+                    putExtra("EXTRA_DWELL_MINUTES", 0)
+                    putExtra("EXTRA_STATUS", "moving")
                     putExtra("SYSTEM_NAME", systemName)
                     putExtra("TRACKING_MODE", selectedMode)
                 }
@@ -473,6 +507,7 @@ class MainActivity : AppCompatActivity() {
 
             val sessionUser = activeSessionId ?: etDeviceId.text.toString().trim()
             val sessionTok = activeToken ?: ""
+            val telemTok = getEffectiveTelemetryToken()
             val dwellMins = if (stationarySinceMillis > 0L) {
                 ((System.currentTimeMillis() - stationarySinceMillis) / 60000L).coerceAtLeast(0L).toInt()
             } else {
@@ -498,20 +533,21 @@ class MainActivity : AppCompatActivity() {
                     put("summary", summary)
                 }
                 Thread {
-                    DesktopSyncClient.postBookerReturn(returnPayload)
+                    DesktopSyncClient.postBookerReturn(returnPayload, telemTok)
                 }.start()
             }
 
             try {
-                val returnIntent = Intent(this, LocationService::class.java).apply {
-                    action = LocationService.ACTION_BOOKER_RETURN
-                    putExtra(LocationService.EXTRA_USER_ID, sessionUser)
-                    putExtra(LocationService.EXTRA_DEVICE_ID, sessionUser)
-                    putExtra(LocationService.EXTRA_TOKEN, sessionTok)
-                    putExtra(LocationService.EXTRA_DESTINATION, "Main Depot / Return Zone")
+                val returnIntent = Intent(this, LocationSyncService::class.java).apply {
+                    action = "ACTION_BOOKER_RETURN"
+                    putExtra("EXTRA_USER_ID", sessionUser)
+                    putExtra("EXTRA_DEVICE_ID", sessionUser)
+                    putExtra("EXTRA_TOKEN", sessionTok)
+                    putExtra("EXTRA_TELEMETRY_TOKEN", telemTok)
+                    putExtra("EXTRA_DESTINATION", "Main Depot / Return Zone")
                 }
                 startService(returnIntent)
-                stopService(Intent(this, LocationService::class.java))
+                stopService(Intent(this, LocationSyncService::class.java))
             } catch (_: Exception) {
             }
 
@@ -521,7 +557,6 @@ class MainActivity : AppCompatActivity() {
             isConnectingState = false
             activeToken = null
             isTokenActivated = false
-            etToken.text.clear()
             etDeviceId.isEnabled = true
             refreshModeButtonsState(btnModeOffice, btnModeFamily)
 
@@ -545,6 +580,31 @@ class MainActivity : AppCompatActivity() {
                 systemName = systemName
             )
         }
+    }
+
+    private fun getSavedTelemetryToken(): String {
+        return try {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.getString(KEY_TELEMETRY_TOKEN, "")?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun saveTelemetryToken(token: String) {
+        try {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString(KEY_TELEMETRY_TOKEN, token.trim()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun getEffectiveTelemetryToken(): String {
+        val currentInput = findViewById<EditText?>(R.id.etToken)?.text?.toString()?.trim().orEmpty()
+        if (currentInput.isNotEmpty()) return currentInput
+        val saved = getSavedTelemetryToken()
+        if (saved.isNotEmpty()) return saved
+        return activeToken?.trim().orEmpty()
     }
 
     private fun startGpsUpdates() {
@@ -680,8 +740,10 @@ class MainActivity : AppCompatActivity() {
             remaining.put(arr.get(i))
         }
 
+        val telemToken = getEffectiveTelemetryToken()
+
         Thread {
-            val success = DesktopSyncClient.postBatch(batch)
+            val success = DesktopSyncClient.postBatch(batch, telemToken)
             runOnUiThread {
                 isServerConnected = success
                 if (success) {
@@ -796,9 +858,9 @@ class MainActivity : AppCompatActivity() {
 
         tvBatteryInfo?.text = "Battery: $batteryText | Stay Log: Active"
         tvStayAndDirection?.text = if (queued > 0) {
-            "Direction / Route: $gpsSummary | Queued: $queued | Dwell: ${dwellMins}m"
+            "Direction / Route: $gpsSummary | Queued: $queued | Dwell:${dwellMins}m"
         } else {
-            "Direction / Route: $gpsSummary | Dwell: ${dwellMins}m"
+            "Direction / Route: $gpsSummary | Dwell:${dwellMins}m"
         }
     }
 
@@ -842,7 +904,7 @@ class MainActivity : AppCompatActivity() {
         statusBanner?.setBackgroundColor(Color.parseColor("#B71C1C"))
         tvGpsStatus?.text = "GPS: DISCONNECTED ($selectedMode)"
         tvStatusDetail?.text = detailText
-        tvTokenLogInfo?.text = "Token Audit: Ready ($systemName - $selectedMode)"
+        tvTokenLogInfo?.text = "Token Audit: Ready ($systemName -$selectedMode)"
     }
 
     private fun requestRequiredPermissionsIfNeeded() {
@@ -893,7 +955,6 @@ class MainActivity : AppCompatActivity() {
             selectedMode = targetMode
             activeToken = null
             isTokenActivated = false
-            etToken.text.clear()
             etDeviceId.text.clear()
             generatedToken = ""
             tvReceivedToken.text = "Enter ID for $selectedMode to generate token"
@@ -1026,28 +1087,3 @@ class MainActivity : AppCompatActivity() {
             repeatMode = ValueAnimator.RESTART
         }
         radarPulseAnimator = AnimatorSet().apply {
-            playTogether(scaleX, scaleY, alpha)
-            start()
-        }
-    }
-
-    private fun stopRadarPulse() {
-        radarPulseAnimator?.cancel()
-        radarPulseAnimator = null
-        ivRadarSignal?.scaleX = 1f
-        ivRadarSignal?.scaleY = 1f
-        ivRadarSignal?.alpha = 0f
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        uiHandler.removeCallbacks(syncTicker)
-        stopGpsUpdates()
-        try {
-            networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
-        } catch (_: Exception) {
-        }
-        stopSpin3D()
-        stopRadarPulse()
-    }
-}
