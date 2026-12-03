@@ -25,6 +25,8 @@ class LocationService : Service() {
         const val EXTRA_USER_ID = "USER_ID"
         const val EXTRA_TOKEN = "TOKEN"
         const val EXTRA_MODE = "MODE"
+        const val EXTRA_SUB_ROLE = "SUB_ROLE"
+        const val EXTRA_ADMIN_ONLY = "ADMIN_ONLY"
         const val EXTRA_STEPS_FROM_OFFICE = "STEPS_FROM_OFFICE"
         const val EXTRA_DWELL_MINUTES = "DWELL_MINUTES"
         const val EXTRA_STATUS = "STATUS"
@@ -36,6 +38,8 @@ class LocationService : Service() {
         private const val BASE_URL = "http://192.168.1.3:8085"
         private const val SYNC_ENDPOINT = "$BASE_URL/api/sync"
         private const val BOOKER_RETURN_ENDPOINT = "$BASE_URL/api/booker-return"
+        private const val WALKIE_ADMIN_ENDPOINT = "$BASE_URL/api/walkie/admin-connect"
+        private const val WHATSAPP_ADMIN_ENDPOINT = "$BASE_URL/api/whatsapp/admin-connect"
         private const val BUFFER_FILE_NAME = "srk3_offline_buffer.json"
         private const val CHANNEL_ID = "GPS_CHANNEL"
     }
@@ -47,6 +51,8 @@ class LocationService : Service() {
     private var currentUserId: String = "shahid"
     private var currentToken: String = "SRK3-SHAHIDFARO-213653-5510"
     private var currentMode: String = "office"
+    private var currentSubRole: String = "booker"
+    private var adminOnlyTarget: Boolean = true
     private var stepsFromOffice: Int = 0
     private var dwellMinutes: Int = 0
     private var currentStatus: String = "moving"
@@ -65,12 +71,14 @@ class LocationService : Service() {
         currentDeviceId = intent?.getStringExtra(EXTRA_DEVICE_ID) ?: currentDeviceId
         currentUserId = intent?.getStringExtra(EXTRA_USER_ID) ?: currentDeviceId
         currentToken = intent?.getStringExtra(EXTRA_TOKEN) ?: currentToken
-        currentMode = intent?.getStringExtra(EXTRA_MODE) ?: currentMode
+        currentMode = (intent?.getStringExtra(EXTRA_MODE) ?: currentMode).lowercase(Locale.US)
+        currentSubRole = (intent?.getStringExtra(EXTRA_SUB_ROLE) ?: currentSubRole).lowercase(Locale.US)
+        adminOnlyTarget = intent?.getBooleanExtra(EXTRA_ADMIN_ONLY, true) ?: true
         stepsFromOffice = intent?.getIntExtra(EXTRA_STEPS_FROM_OFFICE, stepsFromOffice) ?: stepsFromOffice
         dwellMinutes = intent?.getIntExtra(EXTRA_DWELL_MINUTES, dwellMinutes) ?: dwellMinutes
         currentStatus = intent?.getStringExtra(EXTRA_STATUS) ?: currentStatus
 
-        val notification = buildNotification("Tracking active for $currentUserId")
+        val notification = buildNotification("Tracking active for $currentUserId ($currentMode / $currentSubRole)")
         startForeground(1, notification)
 
         when (intent?.action) {
@@ -88,10 +96,26 @@ class LocationService : Service() {
         if (!isLocationUpdatesActive) {
             startLocationUpdates()
         }
-  
+
+        notifyAdminChannelsIfActive()
         flushOfflineBufferIfOnline()
 
         return START_STICKY
+    }
+
+    private fun notifyAdminChannelsIfActive() {
+        if (!isNetworkAvailable()) return
+        val payload = JSONObject().apply {
+            put("user_id", currentUserId)
+            put("device_id", currentDeviceId)
+            put("token", currentToken)
+            put("mode", currentMode)
+            put("sub_role", currentSubRole)
+            put("target", "admin_only")
+            put("admin_only", adminOnlyTarget)
+        }
+        sendPayloadAsync(WALKIE_ADMIN_ENDPOINT, payload)
+        sendPayloadAsync(WHATSAPP_ADMIN_ENDPOINT, payload)
     }
 
     private fun startLocationUpdates() {
@@ -121,6 +145,8 @@ class LocationService : Service() {
                     put("device_id", currentDeviceId)
                     put("token", currentToken)
                     put("mode", currentMode)
+                    put("sub_role", currentSubRole)
+                    put("admin_target", "admin_only")
                     put("steps_from_office", stepsFromOffice)
                     put("gps_connected", gpsConnected)
                     put("lat", location.latitude)
@@ -186,6 +212,8 @@ class LocationService : Service() {
             put("user_id", currentUserId)
             put("device_id", currentDeviceId)
             put("token", currentToken)
+            put("mode", currentMode)
+            put("sub_role", currentSubRole)
             put("destination", destination)
             put("auto_disconnected", true)
             put("summary", summary)
@@ -360,3 +388,6 @@ class LocationService : Service() {
         }
     }
 }
+```[cite: 10]
+
+یہاں رک جاتے ہیں — **`LocationService.kt`** سیو اور کمپائل کر کے بتائیں کہ یہ چل گئی ہے یا کوئی ایرر آیا ہے، اس کے بعد ہم تیسری فائل **`MainActivity.kt`** پر چلیں گے[cite: 10, 11]۔
