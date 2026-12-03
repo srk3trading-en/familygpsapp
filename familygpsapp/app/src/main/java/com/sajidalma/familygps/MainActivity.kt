@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
         private const val DESKTOP_HOTLINE_ADMIN_URL = "$DESKTOP_BASE_URL/api/walkie/hotline-admin"
         private const val DESKTOP_CONFERENCE_LINK_URL = "$DESKTOP_BASE_URL/api/walkie/conference-link"
         private const val DESKTOP_INCOMING_POLL_URL = "$DESKTOP_BASE_URL/api/walkie/incoming"
+        private const val DESKTOP_DISMISS_CALL_URL = "$DESKTOP_BASE_URL/api/walkie/dismiss-call"
         private const val DESKTOP_VOICE_CLIPS_URL = "$DESKTOP_BASE_URL/api/walkie/voice-clips"
         private const val DESKTOP_UPLOAD_CLIP_URL = "$DESKTOP_BASE_URL/api/walkie/upload-clip"
         private const val DESKTOP_WHATSAPP_ADMIN_URL = "$DESKTOP_BASE_URL/api/whatsapp/admin-connect"
@@ -375,6 +376,8 @@ class MainActivity : AppCompatActivity() {
     private var isCallJoinedActive: Boolean = false
     private var isRecordingVoice: Boolean = false
     private var incomingCallerLabel: String = ""
+    private var currentIncomingCallId: String = ""
+    private var dismissedCallId: String = ""
     private var lastIncomingAlertKey: String = ""
     private var lastPlayedClipId: String = ""
     private var activeVoicePlayer: MediaPlayer? = null
@@ -679,6 +682,8 @@ class MainActivity : AppCompatActivity() {
             activeSessionSubRole = selectedSubRole
             activeSessionId = rawId
             lastIncomingAlertKey = ""
+            dismissedCallId = ""
+            currentIncomingCallId = ""
             lastPlayedClipId = ""
             sessionStartMillis = System.currentTimeMillis()
             stationarySinceMillis = sessionStartMillis
@@ -801,6 +806,8 @@ class MainActivity : AppCompatActivity() {
             isCallJoinedActive = false
             isRecordingVoice = false
             incomingCallerLabel = ""
+            currentIncomingCallId = ""
+            dismissedCallId = ""
             lastIncomingAlertKey = ""
             lastPlayedClipId = ""
             activeSessionMode = null
@@ -833,6 +840,20 @@ class MainActivity : AppCompatActivity() {
                 systemName = systemName
             )
         }
+    }
+
+    private fun sendDismissCallToServer(callId: String) {
+        val userId = activeSessionId ?: return
+        val payload = JSONObject().apply {
+            put("user_id", userId)
+            put("device_id", userId)
+            put("call_id", callId)
+            put("action", "dismiss_call")
+            put("status", "ended")
+        }
+        Thread {
+            DesktopSyncClient.postJsonEndpoint(DESKTOP_DISMISS_CALL_URL, payload)
+        }.start()
     }
 
     private fun boostSpeakerVolumes() {
@@ -1370,11 +1391,20 @@ class MainActivity : AppCompatActivity() {
                 marginStart = dp(4)
             }
             setOnClickListener {
+                val callToEnd = currentIncomingCallId.ifBlank { lastIncomingAlertKey }
+                if (callToEnd.isNotBlank()) {
+                    dismissedCallId = callToEnd
+                }
                 hasIncomingDesktopCall = false
                 isCallJoinedActive = false
+                isHotlineActive = false
                 incomingCallerLabel = ""
+                currentIncomingCallId = ""
+                lastIncomingAlertKey = ""
                 stopRecordingAndUpload(discard = true)
                 releaseVoicePlayer()
+                sendDismissCallToServer(callToEnd)
+                tvTokenLogInfo?.text = "Line disconnected & call cleared"
                 refreshModeAndRoleButtons()
             }
         }
@@ -1456,6 +1486,7 @@ class MainActivity : AppCompatActivity() {
             playConnectedVoiceTone()
         } else {
             stopRecordingAndUpload(discard = true)
+            sendDismissCallToServer(currentIncomingCallId)
         }
 
         val payload = JSONObject().apply {
@@ -1549,6 +1580,12 @@ class MainActivity : AppCompatActivity() {
                     val callId = incoming.optString("call_id").ifBlank {
                         incoming.optString("timestamp").ifBlank { "$caller|$callType" }
                     }
+                    if (callId == dismissedCallId && !isCallJoinedActive) {
+                        hasIncomingDesktopCall = false
+                        refreshModeAndRoleButtons()
+                        return@runOnUiThread
+                    }
+                    currentIncomingCallId = callId
                     hasIncomingDesktopCall = true
                     incomingCallerLabel = "$caller ($callType)"
                     if (!isCallJoinedActive) {
@@ -1561,6 +1598,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else {
                     hasIncomingDesktopCall = false
+                    currentIncomingCallId = ""
                     if (!isCallJoinedActive) {
                         incomingCallerLabel = ""
                     }
