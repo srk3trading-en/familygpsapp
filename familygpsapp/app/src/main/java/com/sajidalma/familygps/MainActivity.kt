@@ -61,7 +61,8 @@ class MainActivity : AppCompatActivity() {
         private const val DESKTOP_BASE_URL = "http://192.168.1.3:8085"
         private const val DESKTOP_SYNC_URL = "$DESKTOP_BASE_URL/api/sync"
         private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker_return"
-        private const val DESKTOP_WALKIE_ADMIN_URL = "$DESKTOP_BASE_URL/api/walkie/admin-connect"
+        private const val DESKTOP_HOTLINE_ADMIN_URL = "$DESKTOP_BASE_URL/api/walkie/hotline-admin"
+        private const val DESKTOP_CONFERENCE_LINK_URL = "$DESKTOP_BASE_URL/api/walkie/conference-link"
         private const val DESKTOP_WHATSAPP_ADMIN_URL = "$DESKTOP_BASE_URL/api/whatsapp/admin-connect"
         private const val DESKTOP_HEALTH_URL = "$DESKTOP_BASE_URL/health"
         private const val SYNC_BATCH_SIZE = 25
@@ -199,7 +200,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun postAdminChannelConnect(endpoint: String, payload: JSONObject, timeoutMs: Int = 5000): Boolean {
+        fun postJsonEndpoint(endpoint: String, payload: JSONObject, timeoutMs: Int = 5000): Boolean {
             var conn: HttpURLConnection? = null
             return try {
                 val url = URL(endpoint)
@@ -234,7 +235,8 @@ class MainActivity : AppCompatActivity() {
     private var activeSessionSubRole: String? = null
     private var activeSessionId: String? = null
     private var isSessionActive: Boolean = false
-    private var isWalkieAdminCallActive: Boolean = false
+    private var isHotlineActive: Boolean = false
+    private var isConferenceLinked: Boolean = false
 
     private var isTokenActivated: Boolean = false
     private var activeToken: String? = null
@@ -276,7 +278,8 @@ class MainActivity : AppCompatActivity() {
     private var btnSubBooker: Button? = null
     private var btnSubSuppliers: Button? = null
     private var btnSubVanSuppliers: Button? = null
-    private var btnWalkieAdmin: Button? = null
+    private var btnHotlineAdmin: Button? = null
+    private var btnPlusConference: Button? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -354,7 +357,7 @@ class MainActivity : AppCompatActivity() {
             btnStopTracking = btnStopTracking
         )
 
-        injectRoleAndWalkieButtonsDirectlyBelowModeButtons(
+        injectRoleAndHotlineButtonsDirectlyBelowModeButtons(
             modeButtonView = btnModeOffice ?: tvSelectedMode,
             etDeviceId = etDeviceId,
             etToken = etToken,
@@ -526,7 +529,7 @@ class MainActivity : AppCompatActivity() {
             etDeviceId.isEnabled = false
             refreshModeAndRoleButtons()
 
-            connectWalkieAndWhatsAppToAdmin(
+            connectWhatsAppToAdmin(
                 userId = rawId,
                 mode = selectedMode,
                 subRole = selectedSubRole,
@@ -631,7 +634,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             isSessionActive = false
-            isWalkieAdminCallActive = false
+            isHotlineActive = false
+            isConferenceLinked = false
             activeSessionMode = null
             activeSessionSubRole = null
             activeSessionId = null
@@ -747,7 +751,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun injectRoleAndWalkieButtonsDirectlyBelowModeButtons(
+    private fun injectRoleAndHotlineButtonsDirectlyBelowModeButtons(
         modeButtonView: View?,
         etDeviceId: EditText,
         etToken: EditText,
@@ -806,8 +810,19 @@ class MainActivity : AppCompatActivity() {
         subRow.addView(suppliersBtn)
         subRow.addView(vanSuppliersBtn)
 
-        val walkieBtn = Button(this).apply {
-            text = "Walkie-Talkie -> Admin Only"
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+            }
+        }
+
+        val hotlineBtn = Button(this).apply {
+            text = "Hotline -> Admin"
             textSize = 11f
             setAllCaps(false)
             minimumHeight = dp(32)
@@ -815,19 +830,42 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#1565C0"))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
             ).apply {
-                topMargin = dp(4)
+                marginEnd = dp(4)
             }
             setOnClickListener {
-                triggerWalkieTalkieToAdminOnly(etDeviceId)
+                triggerDirectHotlineToAdmin(etDeviceId)
             }
         }
-        btnWalkieAdmin = walkieBtn
+        btnHotlineAdmin = hotlineBtn
+
+        val plusBtn = Button(this).apply {
+            text = "+"
+            textSize = 14f
+            setAllCaps(false)
+            minimumHeight = dp(32)
+            minimumWidth = dp(42)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#2E7D32"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                triggerConferencePlusLink(etDeviceId)
+            }
+        }
+        btnPlusConference = plusBtn
+
+        actionRow.addView(hotlineBtn)
+        actionRow.addView(plusBtn)
 
         container.addView(subRow)
-        container.addView(walkieBtn)
+        container.addView(actionRow)
         outerParent.addView(container, insertIndex.coerceAtMost(outerParent.childCount))
     }
 
@@ -878,11 +916,11 @@ class MainActivity : AppCompatActivity() {
         refreshModeAndRoleButtons()
     }
 
-    private fun triggerWalkieTalkieToAdminOnly(etDeviceId: EditText) {
+    private fun triggerDirectHotlineToAdmin(etDeviceId: EditText) {
         val idVal = activeSessionId ?: etDeviceId.text.toString().trim()
         if (idVal.isEmpty()) {
             etDeviceId.error = "Enter ID first"
-            tvTokenLogInfo?.text = "Walkie-Talkie: Enter ID to connect to Admin"
+            tvTokenLogInfo?.text = "Hotline: Enter ID for direct Admin call"
             return
         }
         etDeviceId.error = null
@@ -890,7 +928,7 @@ class MainActivity : AppCompatActivity() {
         val modeVal = activeSessionMode ?: selectedMode
         val roleVal = activeSessionSubRole ?: selectedSubRole
         val tokVal = activeToken ?: ""
-        isWalkieAdminCallActive = !isWalkieAdminCallActive
+        isHotlineActive = !isHotlineActive
 
         val payload = JSONObject().apply {
             put("user_id", idVal)
@@ -900,30 +938,72 @@ class MainActivity : AppCompatActivity() {
             put("token", tokVal)
             put("server_ip", "192.168.1.3")
             put("server_port", 8085)
-            put("channel", "walkie_talkie")
-            put("call_state", if (isWalkieAdminCallActive) "calling_admin" else "standby")
+            put("channel", "walkie_hotline")
+            put("route", "direct_admin_hotline")
+            put("requires_user_selection", false)
+            put("call_state", if (isHotlineActive) "hotline_connected" else "hotline_standby")
             put("target", "admin_only")
             put("admin_only", true)
-            put("broadcast_allowed", false)
         }
 
-        val statusMsg = if (isWalkieAdminCallActive) {
-            "Walkie-Talkie: Calling ADMIN ONLY ($idVal) -> 192.168.1.3:8085"
+        val statusMsg = if (isHotlineActive) {
+            "Hotline: Direct Admin call active ($idVal) -> 192.168.1.3:8085"
         } else {
-            "Walkie-Talkie: Admin call ended ($idVal)"
+            "Hotline: Direct Admin call ended ($idVal)"
         }
         tvTokenLogInfo?.text = statusMsg
         refreshModeAndRoleButtons()
 
         Thread {
-            val ok = DesktopSyncClient.postAdminChannelConnect(DESKTOP_WALKIE_ADMIN_URL, payload)
+            val ok = DesktopSyncClient.postJsonEndpoint(DESKTOP_HOTLINE_ADMIN_URL, payload)
             runOnUiThread {
                 tvTokenLogInfo?.text = if (ok) {
                     "$statusMsg [Admin Connected]"
                 } else {
-                    "$statusMsg [Queued / Server Check]"
+                    "$statusMsg [Server Check]"
                 }
             }
+        }.start()
+    }
+
+    private fun triggerConferencePlusLink(etDeviceId: EditText) {
+        val idVal = activeSessionId ?: etDeviceId.text.toString().trim()
+        if (idVal.isEmpty()) {
+            etDeviceId.error = "Enter ID first"
+            tvTokenLogInfo?.text = "Conference (+): Enter ID first"
+            return
+        }
+        etDeviceId.error = null
+
+        val modeVal = activeSessionMode ?: selectedMode
+        val roleVal = activeSessionSubRole ?: selectedSubRole
+        val tokVal = activeToken ?: ""
+        isConferenceLinked = !isConferenceLinked
+
+        val payload = JSONObject().apply {
+            put("user_id", idVal)
+            put("device_id", idVal)
+            put("mode", modeVal.lowercase(Locale.US))
+            put("sub_role", roleVal.lowercase(Locale.US))
+            put("token", tokVal)
+            put("server_ip", "192.168.1.3")
+            put("server_port", 8085)
+            put("channel", "walkie_conference")
+            put("action", if (isConferenceLinked) "add_peer_conference" else "leave_peer_conference")
+            put("conference_active", isConferenceLinked)
+            put("peer_groups", JSONArray(listOf("booker", "suppliers", "van_suppliers")))
+        }
+
+        val statusMsg = if (isConferenceLinked) {
+            "Conference (+): Peer link active for $idVal ($roleVal)"
+        } else {
+            "Conference (+): Peer link closed for $idVal"
+        }
+        tvTokenLogInfo?.text = statusMsg
+        refreshModeAndRoleButtons()
+
+        Thread {
+            DesktopSyncClient.postJsonEndpoint(DESKTOP_CONFERENCE_LINK_URL, payload)
         }.start()
     }
 
@@ -931,7 +1011,7 @@ class MainActivity : AppCompatActivity() {
         return (value * resources.displayMetrics.density).toInt()
     }
 
-    private fun connectWalkieAndWhatsAppToAdmin(
+    private fun connectWhatsAppToAdmin(
         userId: String,
         mode: String,
         subRole: String,
@@ -947,13 +1027,11 @@ class MainActivity : AppCompatActivity() {
             put("server_port", 8085)
             put("target", "admin_only")
             put("admin_only", true)
-            put("walkie_target", "admin")
             put("whatsapp_target", "admin")
         }
 
         Thread {
-            DesktopSyncClient.postAdminChannelConnect(DESKTOP_WALKIE_ADMIN_URL, payload)
-            DesktopSyncClient.postAdminChannelConnect(DESKTOP_WHATSAPP_ADMIN_URL, payload)
+            DesktopSyncClient.postJsonEndpoint(DESKTOP_WHATSAPP_ADMIN_URL, payload)
         }.start()
     }
 
@@ -1221,7 +1299,7 @@ class MainActivity : AppCompatActivity() {
             "Waiting GPS ($catLabel)"
         }
 
-        tvBatteryInfo?.text = "Battery: $batteryText | Walkie/WA -> Admin"
+        tvBatteryInfo?.text = "Battery: $batteryText | Hotline -> Admin"
         tvStayAndDirection?.text = if (queued > 0) {
             "Direction / Route: $gpsSummary | Queued: $queued | Dwell: ${dwellMins}m"
         } else {
@@ -1232,7 +1310,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateBatteryAndInfo(batteryView: TextView?, stayView: TextView?) {
         val level = getBatteryPercentage()
         val batteryText = if (level in 0..100) "$level%" else "--%"
-        batteryView?.text = "Battery: $batteryText | Walkie/WA -> Admin"
+        batteryView?.text = "Battery: $batteryText | Hotline -> Admin"
         stayView?.text = "Direction / Route: Standby"
     }
 
@@ -1373,13 +1451,17 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        btnWalkieAdmin?.text = if (isWalkieAdminCallActive) {
-            "Walkie-Talkie: CALLING ADMIN ONLY (Tap to Stop)"
+        btnHotlineAdmin?.text = if (isHotlineActive) {
+            "Hotline: ADMIN ACTIVE (Tap to End)"
         } else {
-            "Walkie-Talkie -> Admin Only"
+            "Hotline -> Admin"
         }
-        btnWalkieAdmin?.setBackgroundColor(
-            if (isWalkieAdminCallActive) Color.parseColor("#C62828") else Color.parseColor("#1565C0")
+        btnHotlineAdmin?.setBackgroundColor(
+            if (isHotlineActive) Color.parseColor("#C62828") else Color.parseColor("#1565C0")
+        )
+
+        btnPlusConference?.setBackgroundColor(
+            if (isConferenceLinked) Color.parseColor("#EF6C00") else Color.parseColor("#2E7D32")
         )
 
         val catText = getCategoryDisplayText(dispMode, dispRole)
