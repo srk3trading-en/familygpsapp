@@ -33,7 +33,7 @@ class LocationService : Service() {
         const val ACTION_BOOKER_RETURN = "com.sajidalam.familygps.ACTION_BOOKER_RETURN"
         const val ACTION_AUTO_DISCONNECT = "com.sajidalam.familygps.ACTION_AUTO_DISCONNECT"
 
-        private const val BASE_URL = "http://192.168.1.2:8085"
+        private const val BASE_URL = "http://192.168.1.3:8085"
         private const val SYNC_ENDPOINT = "$BASE_URL/api/sync"
         private const val BOOKER_RETURN_ENDPOINT = "$BASE_URL/api/booker-return"
         private const val BUFFER_FILE_NAME = "srk3_offline_buffer.json"
