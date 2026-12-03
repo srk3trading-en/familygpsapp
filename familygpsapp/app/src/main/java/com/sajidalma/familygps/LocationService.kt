@@ -388,6 +388,4 @@ class LocationService : Service() {
         }
     }
 }
-```[cite: 10]
-
-یہاں رک جاتے ہیں — **`LocationService.kt`** سیو اور کمپائل کر کے بتائیں کہ یہ چل گئی ہے یا کوئی ایرر آیا ہے، اس کے بعد ہم تیسری فائل **`MainActivity.kt`** پر چلیں گے[cite: 10, 11]۔
+```[cite: 7]
