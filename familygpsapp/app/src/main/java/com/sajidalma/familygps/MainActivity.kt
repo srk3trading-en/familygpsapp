@@ -64,7 +64,7 @@ class MainActivity : AppCompatActivity() {
 
         private const val PREFS_NAME = "srk_gps_offline_prefs"
         private const val KEY_OFFLINE_QUEUE = "offline_queue_json"
-        private const val DESKTOP_BASE_URL = "http://192.168.1.2:8085"
+        private const val DESKTOP_BASE_URL = "http://192.168.1.3:8085"
         private const val DESKTOP_SYNC_URL = "$DESKTOP_BASE_URL/api/sync"
         private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker_return"
         private const val DESKTOP_HOTLINE_ADMIN_URL = "$DESKTOP_BASE_URL/api/walkie/hotline-admin"
@@ -150,21 +150,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let { input ->
-                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { it.readText() }
-                }.orEmpty()
-
-                if (code in 200..299) {
-                    if (body.isBlank()) true
-                    else {
-                        val json = JSONObject(body)
-                        val st = json.optString("status")
-                        st == "synced" || st == "ok" || json.optBoolean("ok", true)
-                    }
-                } else {
-                    false
-                }
+                code in 200..299
             } catch (_: Exception) {
                 false
             } finally {
@@ -1248,7 +1234,7 @@ class MainActivity : AppCompatActivity() {
             put("mode", modeVal.lowercase(Locale.US))
             put("sub_role", roleVal.lowercase(Locale.US))
             put("token", tokVal)
-            put("server_ip", "192.168.1.2")
+            put("server_ip", "192.168.1.3")
             put("server_port", 8085)
             put("channel", "walkie_hotline")
             put("route", "direct_admin_hotline")
@@ -1259,7 +1245,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val statusMsg = if (isHotlineActive) {
-            "Hotline: Direct Admin call active ($idVal) -> 192.168.1.2:8085"
+            "Hotline: Direct Admin call active ($idVal) -> 192.168.1.3:8085"
         } else {
             "Hotline: Direct Admin call ended ($idVal)"
         }
@@ -1298,7 +1284,7 @@ class MainActivity : AppCompatActivity() {
             put("mode", modeVal.lowercase(Locale.US))
             put("sub_role", roleVal.lowercase(Locale.US))
             put("token", tokVal)
-            put("server_ip", "192.168.1.2")
+            put("server_ip", "192.168.1.3")
             put("server_port", 8085)
             put("channel", "walkie_conference")
             put("action", if (isConferenceLinked) "add_peer_conference" else "leave_peer_conference")
@@ -1393,7 +1379,7 @@ class MainActivity : AppCompatActivity() {
             put("mode", mode.lowercase(Locale.US))
             put("sub_role", subRole.lowercase(Locale.US))
             put("token", token)
-            put("server_ip", "192.168.1.2")
+            put("server_ip", "192.168.1.3")
             put("server_port", 8085)
             put("target", "admin_only")
             put("admin_only", true)
