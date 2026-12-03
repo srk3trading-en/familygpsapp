@@ -12,7 +12,9 @@ import android.graphics.Color
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.net.ConnectivityManager
@@ -62,12 +64,13 @@ class MainActivity : AppCompatActivity() {
 
         private const val PREFS_NAME = "srk_gps_offline_prefs"
         private const val KEY_OFFLINE_QUEUE = "offline_queue_json"
-        private const val DESKTOP_BASE_URL = "http://192.168.1.3:8085"
+        private const val DESKTOP_BASE_URL = "http://192.168.1.2:8085"
         private const val DESKTOP_SYNC_URL = "$DESKTOP_BASE_URL/api/sync"
         private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker_return"
         private const val DESKTOP_HOTLINE_ADMIN_URL = "$DESKTOP_BASE_URL/api/walkie/hotline-admin"
         private const val DESKTOP_CONFERENCE_LINK_URL = "$DESKTOP_BASE_URL/api/walkie/conference-link"
         private const val DESKTOP_INCOMING_POLL_URL = "$DESKTOP_BASE_URL/api/walkie/incoming"
+        private const val DESKTOP_VOICE_CLIPS_URL = "$DESKTOP_BASE_URL/api/walkie/voice-clips"
         private const val DESKTOP_WHATSAPP_ADMIN_URL = "$DESKTOP_BASE_URL/api/whatsapp/admin-connect"
         private const val DESKTOP_HEALTH_URL = "$DESKTOP_BASE_URL/health"
         private const val SYNC_BATCH_SIZE = 25
@@ -264,6 +267,40 @@ class MainActivity : AppCompatActivity() {
                 conn?.disconnect()
             }
         }
+
+        fun pollLatestVoiceClip(userId: String, timeoutMs: Int = 2500): JSONObject? {
+            if (userId.isBlank()) return null
+            var conn: HttpURLConnection? = null
+            return try {
+                val encodedUser = URLEncoder.encode(userId, "UTF-8")
+                val url = URL("$DESKTOP_VOICE_CLIPS_URL?user_id=$encodedUser")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Connection", "close")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) return null
+                val body = conn.inputStream?.let { input ->
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { it.readText() }
+                }.orEmpty()
+                if (body.isBlank()) return null
+                val json = JSONObject(body)
+                if (json.has("clips") && json.optJSONArray("clips")?.length() ?: 0 > 0) {
+                    json.optJSONArray("clips")?.optJSONObject(0)
+                } else if (json.has("audio_url") || json.has("voice_url") || json.has("clip_url")) {
+                    json
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                conn?.disconnect()
+            }
+        }
     }
 
     private var selectedMode: String = MODE_OFFICE
@@ -277,6 +314,8 @@ class MainActivity : AppCompatActivity() {
     private var hasIncomingDesktopCall: Boolean = false
     private var incomingCallerLabel: String = ""
     private var lastIncomingAlertKey: String = ""
+    private var lastPlayedClipId: String = ""
+    private var activeVoicePlayer: MediaPlayer? = null
 
     private var isTokenActivated: Boolean = false
     private var activeToken: String? = null
@@ -345,6 +384,7 @@ class MainActivity : AppCompatActivity() {
             if (!isSessionActive) return
             captureAndProcessTelemetry()
             pollIncomingDesktopCallAsync()
+            pollLatestVoiceClipAsync()
             uiHandler.postDelayed(this, 5000L)
         }
     }
@@ -569,6 +609,7 @@ class MainActivity : AppCompatActivity() {
             activeSessionSubRole = selectedSubRole
             activeSessionId = rawId
             lastIncomingAlertKey = ""
+            lastPlayedClipId = ""
             sessionStartMillis = System.currentTimeMillis()
             stationarySinceMillis = sessionStartMillis
             stopsCount = 0
@@ -620,6 +661,7 @@ class MainActivity : AppCompatActivity() {
                 isConnectingState = false
                 captureAndProcessTelemetry()
                 pollIncomingDesktopCallAsync()
+                pollLatestVoiceClipAsync()
                 uiHandler.postDelayed(syncTicker, 5000L)
             }, 1200)
         }
@@ -627,6 +669,7 @@ class MainActivity : AppCompatActivity() {
         btnStopTracking.setOnClickListener {
             uiHandler.removeCallbacks(syncTicker)
             stopGpsUpdates()
+            releaseVoicePlayer()
 
             val sessionUser = activeSessionId ?: etDeviceId.text.toString().trim()
             val sessionTok = activeToken ?: ""
@@ -686,6 +729,7 @@ class MainActivity : AppCompatActivity() {
             hasIncomingDesktopCall = false
             incomingCallerLabel = ""
             lastIncomingAlertKey = ""
+            lastPlayedClipId = ""
             activeSessionMode = null
             activeSessionSubRole = null
             activeSessionId = null
@@ -718,23 +762,144 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun playIncomingBellTone() {
+    private fun boostSpeakerVolumes() {
         try {
-            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-            toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 350)
-            uiHandler.postDelayed({
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.mode = AudioManager.MODE_NORMAL
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = true
+
+            val streams = listOf(AudioManager.STREAM_ALARM, AudioManager.STREAM_MUSIC)
+            for (stream in streams) {
+                val maxVol = audioManager.getStreamMaxVolume(stream)
+                val currVol = audioManager.getStreamVolume(stream)
+                if (maxVol > 0 && currVol < (maxVol * 0.85).toInt()) {
+                    try {
+                        audioManager.setStreamVolume(
+                            stream,
+                            (maxVol * 0.90).toInt().coerceAtLeast(1),
+                            0
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun playIncomingBellTone() {
+        Thread {
+            var toneGen: ToneGenerator? = null
+            try {
+                boostSpeakerVolumes()
+                toneGen = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+                toneGen.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 450)
+                Thread.sleep(550L)
+                toneGen.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 450)
+                Thread.sleep(550L)
+                toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 550)
+                Thread.sleep(600L)
+            } catch (_: Exception) {
                 try {
-                    toneGen.release()
+                    val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    val ringtone = RingtoneManager.getRingtone(applicationContext, uri)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        ringtone?.audioAttributes = AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    }
+                    ringtone?.play()
+                    Thread.sleep(1500L)
+                    ringtone?.stop()
                 } catch (_: Exception) {
                 }
-            }, 450L)
-        } catch (_: Exception) {
+            } finally {
+                try {
+                    toneGen?.release()
+                } catch (_: Exception) {
+                }
+            }
+        }.start()
+    }
+
+    private fun playConnectedVoiceTone() {
+        Thread {
+            var toneGen: ToneGenerator? = null
             try {
-                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                RingtoneManager.getRingtone(applicationContext, uri)?.play()
+                boostSpeakerVolumes()
+                toneGen = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
+                toneGen.startTone(ToneGenerator.TONE_PROP_ACK, 300)
+                Thread.sleep(360L)
             } catch (_: Exception) {
+            } finally {
+                try {
+                    toneGen?.release()
+                } catch (_: Exception) {
+                }
+            }
+        }.start()
+    }
+
+    private fun playVoiceClipUrl(rawUrl: String, senderLabel: String) {
+        if (rawUrl.isBlank()) return
+        val fullUrl = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+            rawUrl
+        } else {
+            val cleanPath = if (rawUrl.startsWith("/")) rawUrl else "/$rawUrl"
+            "$DESKTOP_BASE_URL$cleanPath"
+        }
+
+        runOnUiThread {
+            releaseVoicePlayer()
+            boostSpeakerVolumes()
+            try {
+                val mp = MediaPlayer().apply {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        setAudioStreamType(AudioManager.STREAM_MUSIC)
+                    }
+                    setDataSource(fullUrl)
+                    setOnPreparedListener { player ->
+                        player.start()
+                        tvTokenLogInfo?.text = "Playing Voice Clip from $senderLabel"
+                    }
+                    setOnCompletionListener {
+                        releaseVoicePlayer()
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        releaseVoicePlayer()
+                        true
+                    }
+                    prepareAsync()
+                }
+                activeVoicePlayer = mp
+            } catch (_: Exception) {
+                releaseVoicePlayer()
             }
         }
+    }
+
+    private fun releaseVoicePlayer() {
+        try {
+            activeVoicePlayer?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            activeVoicePlayer?.release()
+        } catch (_: Exception) {
+        }
+        activeVoicePlayer = null
     }
 
     private fun shrinkLayoutToFitOneScreen(
@@ -969,10 +1134,13 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#2E7D32"))
             setOnClickListener {
+                val callerNow = incomingCallerLabel.ifBlank { "Admin" }
                 hasIncomingDesktopCall = false
                 isHotlineActive = true
-                tvTokenLogInfo?.text = "Joined incoming call from $incomingCallerLabel"
+                playConnectedVoiceTone()
+                tvTokenLogInfo?.text = "Joined incoming call from $callerNow (Speaker Active)"
                 refreshModeAndRoleButtons()
+                pollLatestVoiceClipAsync()
             }
         }
         btnAcceptIncoming = acceptBtn
@@ -994,6 +1162,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 hasIncomingDesktopCall = false
                 incomingCallerLabel = ""
+                releaseVoicePlayer()
                 refreshModeAndRoleButtons()
             }
         }
@@ -1069,6 +1238,9 @@ class MainActivity : AppCompatActivity() {
         val roleVal = activeSessionSubRole ?: selectedSubRole
         val tokVal = activeToken ?: ""
         isHotlineActive = !isHotlineActive
+        if (isHotlineActive) {
+            playConnectedVoiceTone()
+        }
 
         val payload = JSONObject().apply {
             put("user_id", idVal)
@@ -1076,7 +1248,7 @@ class MainActivity : AppCompatActivity() {
             put("mode", modeVal.lowercase(Locale.US))
             put("sub_role", roleVal.lowercase(Locale.US))
             put("token", tokVal)
-            put("server_ip", "192.168.1.3")
+            put("server_ip", "192.168.1.2")
             put("server_port", 8085)
             put("channel", "walkie_hotline")
             put("route", "direct_admin_hotline")
@@ -1087,7 +1259,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val statusMsg = if (isHotlineActive) {
-            "Hotline: Direct Admin call active ($idVal) -> 192.168.1.3:8085"
+            "Hotline: Direct Admin call active ($idVal) -> 192.168.1.2:8085"
         } else {
             "Hotline: Direct Admin call ended ($idVal)"
         }
@@ -1126,7 +1298,7 @@ class MainActivity : AppCompatActivity() {
             put("mode", modeVal.lowercase(Locale.US))
             put("sub_role", roleVal.lowercase(Locale.US))
             put("token", tokVal)
-            put("server_ip", "192.168.1.3")
+            put("server_ip", "192.168.1.2")
             put("server_port", 8085)
             put("channel", "walkie_conference")
             put("action", if (isConferenceLinked) "add_peer_conference" else "leave_peer_conference")
@@ -1179,6 +1351,32 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun pollLatestVoiceClipAsync() {
+        val idVal = activeSessionId ?: return
+        Thread {
+            val clip = DesktopSyncClient.pollLatestVoiceClip(idVal) ?: return@Thread
+            val clipId = clip.optString("id").ifBlank {
+                clip.optString("clip_id").ifBlank {
+                    clip.optString("timestamp").ifBlank {
+                        clip.optString("audio_url").ifBlank {
+                            clip.optString("voice_url").ifBlank { clip.optString("clip_url") }
+                        }
+                    }
+                }
+            }
+            val audioUrl = clip.optString("audio_url").ifBlank {
+                clip.optString("voice_url").ifBlank { clip.optString("clip_url") }
+            }
+            val sender = clip.optString("caller").ifBlank {
+                clip.optString("from").ifBlank { "Admin" }
+            }
+            if (clipId.isNotBlank() && clipId != lastPlayedClipId && audioUrl.isNotBlank()) {
+                lastPlayedClipId = clipId
+                playVoiceClipUrl(audioUrl, sender)
+            }
+        }.start()
+    }
+
     private fun dp(value: Int): Int {
         return (value * resources.displayMetrics.density).toInt()
     }
@@ -1195,7 +1393,7 @@ class MainActivity : AppCompatActivity() {
             put("mode", mode.lowercase(Locale.US))
             put("sub_role", subRole.lowercase(Locale.US))
             put("token", token)
-            put("server_ip", "192.168.1.3")
+            put("server_ip", "192.168.1.2")
             put("server_port", 8085)
             put("target", "admin_only")
             put("admin_only", true)
@@ -1770,6 +1968,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         uiHandler.removeCallbacks(syncTicker)
         stopGpsUpdates()
+        releaseVoicePlayer()
         try {
             networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
         } catch (_: Exception) {
