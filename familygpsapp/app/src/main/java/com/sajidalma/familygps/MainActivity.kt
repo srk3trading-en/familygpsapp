@@ -41,6 +41,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,6 +64,7 @@ class MainActivity : AppCompatActivity() {
         private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker_return"
         private const val DESKTOP_HOTLINE_ADMIN_URL = "$DESKTOP_BASE_URL/api/walkie/hotline-admin"
         private const val DESKTOP_CONFERENCE_LINK_URL = "$DESKTOP_BASE_URL/api/walkie/conference-link"
+        private const val DESKTOP_INCOMING_POLL_URL = "$DESKTOP_BASE_URL/api/walkie/incoming"
         private const val DESKTOP_WHATSAPP_ADMIN_URL = "$DESKTOP_BASE_URL/api/whatsapp/admin-connect"
         private const val DESKTOP_HEALTH_URL = "$DESKTOP_BASE_URL/health"
         private const val SYNC_BATCH_SIZE = 25
@@ -227,6 +229,38 @@ class MainActivity : AppCompatActivity() {
                 conn?.disconnect()
             }
         }
+
+        fun pollIncomingCall(userId: String, timeoutMs: Int = 2500): JSONObject? {
+            if (userId.isBlank()) return null
+            var conn: HttpURLConnection? = null
+            return try {
+                val encodedUser = URLEncoder.encode(userId, "UTF-8")
+                val url = URL("$DESKTOP_INCOMING_POLL_URL?user_id=$encodedUser")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Connection", "close")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) return null
+                val body = conn.inputStream?.let { input ->
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { it.readText() }
+                }.orEmpty()
+                if (body.isBlank()) return null
+                val json = JSONObject(body)
+                if (json.optBoolean("has_incoming", false) || json.has("caller")) {
+                    json
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                conn?.disconnect()
+            }
+        }
     }
 
     private var selectedMode: String = MODE_OFFICE
@@ -237,6 +271,8 @@ class MainActivity : AppCompatActivity() {
     private var isSessionActive: Boolean = false
     private var isHotlineActive: Boolean = false
     private var isConferenceLinked: Boolean = false
+    private var hasIncomingDesktopCall: Boolean = false
+    private var incomingCallerLabel: String = ""
 
     private var isTokenActivated: Boolean = false
     private var activeToken: String? = null
@@ -280,6 +316,10 @@ class MainActivity : AppCompatActivity() {
     private var btnSubVanSuppliers: Button? = null
     private var btnHotlineAdmin: Button? = null
     private var btnPlusConference: Button? = null
+    private var incomingCallBar: LinearLayout? = null
+    private var tvIncomingCallText: TextView? = null
+    private var btnAcceptIncoming: Button? = null
+    private var btnDismissIncoming: Button? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -300,6 +340,7 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             if (!isSessionActive) return
             captureAndProcessTelemetry()
+            pollIncomingDesktopCallAsync()
             uiHandler.postDelayed(this, 5000L)
         }
     }
@@ -573,6 +614,7 @@ class MainActivity : AppCompatActivity() {
                 if (!isSessionActive) return@postDelayed
                 isConnectingState = false
                 captureAndProcessTelemetry()
+                pollIncomingDesktopCallAsync()
                 uiHandler.postDelayed(syncTicker, 5000L)
             }, 1200)
         }
@@ -636,6 +678,8 @@ class MainActivity : AppCompatActivity() {
             isSessionActive = false
             isHotlineActive = false
             isConferenceLinked = false
+            hasIncomingDesktopCall = false
+            incomingCallerLabel = ""
             activeSessionMode = null
             activeSessionSubRole = null
             activeSessionId = null
@@ -679,69 +723,69 @@ class MainActivity : AppCompatActivity() {
         val rootView = findViewById<View?>(android.R.id.content) as? ViewGroup ?: return
         compactViewTree(rootView)
 
-        statusBanner?.minimumHeight = dp(46)
-        statusBanner?.setPadding(dp(10), dp(6), dp(10), dp(6))
-        tvGpsStatus?.textSize = 13f
-        tvStatusDetail?.textSize = 11f
+        statusBanner?.minimumHeight = dp(44)
+        statusBanner?.setPadding(dp(8), dp(5), dp(8), dp(5))
+        tvGpsStatus?.textSize = 12f
+        tvStatusDetail?.textSize = 10f
         ivArrowIcon?.layoutParams?.let { lp ->
-            lp.width = dp(28)
-            lp.height = dp(28)
+            lp.width = dp(26)
+            lp.height = dp(26)
             ivArrowIcon?.layoutParams = lp
         }
 
-        btnModeOffice?.minimumHeight = dp(34)
-        btnModePersonal?.minimumHeight = dp(34)
+        btnModeOffice?.minimumHeight = dp(32)
+        btnModePersonal?.minimumHeight = dp(32)
         btnModeOffice?.setPadding(dp(6), dp(2), dp(6), dp(2))
         btnModePersonal?.setPadding(dp(6), dp(2), dp(6), dp(2))
-        btnModeOffice?.textSize = 12f
-        btnModePersonal?.textSize = 12f
+        btnModeOffice?.textSize = 11f
+        btnModePersonal?.textSize = 11f
 
-        etDeviceId.minHeight = dp(34)
-        etDeviceId.setPadding(dp(8), dp(4), dp(8), dp(4))
-        etDeviceId.textSize = 12f
+        etDeviceId.minHeight = dp(32)
+        etDeviceId.setPadding(dp(6), dp(3), dp(6), dp(3))
+        etDeviceId.textSize = 11f
 
-        etToken.minHeight = dp(34)
-        etToken.setPadding(dp(8), dp(4), dp(8), dp(4))
-        etToken.textSize = 12f
+        etToken.minHeight = dp(32)
+        etToken.setPadding(dp(6), dp(3), dp(6), dp(3))
+        etToken.textSize = 11f
 
-        btnPasteToken.minimumHeight = dp(34)
-        btnPasteToken.setPadding(dp(8), dp(2), dp(8), dp(2))
-        btnPasteToken.textSize = 11f
+        btnPasteToken.minimumHeight = dp(32)
+        btnPasteToken.setPadding(dp(6), dp(2), dp(6), dp(2))
+        btnPasteToken.textSize = 10f
 
-        btnVerifyToken.minimumHeight = dp(34)
-        btnVerifyToken.setPadding(dp(8), dp(2), dp(8), dp(2))
-        btnVerifyToken.textSize = 11f
+        btnVerifyToken.minimumHeight = dp(32)
+        btnVerifyToken.setPadding(dp(6), dp(2), dp(6), dp(2))
+        btnVerifyToken.textSize = 10f
 
         tvTokenLogInfo?.textSize = 10f
         tvLastSync?.textSize = 10f
         tvBatteryInfo?.textSize = 10f
         tvStayAndDirection?.textSize = 10f
 
-        btnStartTracking.minimumHeight = dp(38)
-        btnStartTracking.setPadding(dp(8), dp(4), dp(8), dp(4))
-        btnStartTracking.textSize = 12f
+        btnStartTracking.minimumHeight = dp(36)
+        btnStartTracking.setPadding(dp(8), dp(3), dp(8), dp(3))
+        btnStartTracking.textSize = 11f
 
-        btnStopTracking.minimumHeight = dp(38)
-        btnStopTracking.setPadding(dp(8), dp(4), dp(8), dp(4))
-        btnStopTracking.textSize = 12f
+        btnStopTracking.minimumHeight = dp(36)
+        btnStopTracking.setPadding(dp(8), dp(3), dp(8), dp(3))
+        btnStopTracking.textSize = 11f
     }
 
     private fun compactViewTree(view: View) {
         if (view is ScrollView) {
-            view.setPadding(dp(6), dp(4), dp(6), dp(4))
+            view.setPadding(dp(5), dp(3), dp(5), dp(3))
         }
         val lp = view.layoutParams
         if (lp is ViewGroup.MarginLayoutParams) {
-            lp.topMargin = minOf(lp.topMargin, dp(3))
-            lp.bottomMargin = minOf(lp.bottomMargin, dp(3))
+            lp.topMargin = minOf(lp.topMargin, dp(2))
+            lp.bottomMargin = minOf(lp.bottomMargin, dp(2))
             view.layoutParams = lp
         }
         if (view is LinearLayout && view !== statusBanner) {
             view.setPadding(
-                minOf(view.paddingLeft, dp(6)),
-                minOf(view.paddingTop, dp(4)),
-                minOf(view.paddingRight, dp(6)),
-                minOf(view.paddingBottom, dp(4))
+                minOf(view.paddingLeft, dp(5)),
+                minOf(view.paddingTop, dp(3)),
+                minOf(view.paddingRight, dp(5)),
+                minOf(view.paddingBottom, dp(3))
             )
         }
         if (view is ViewGroup) {
@@ -768,8 +812,8 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(4)
+                topMargin = dp(3)
+                bottomMargin = dp(3)
             }
         }
         subRoleContainer = container
@@ -817,7 +861,7 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(4)
+                topMargin = dp(3)
             }
         }
 
@@ -825,7 +869,7 @@ class MainActivity : AppCompatActivity() {
             text = "Hotline -> Admin"
             textSize = 11f
             setAllCaps(false)
-            minimumHeight = dp(32)
+            minimumHeight = dp(30)
             setPadding(dp(6), dp(2), dp(6), dp(2))
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#1565C0"))
@@ -844,10 +888,10 @@ class MainActivity : AppCompatActivity() {
 
         val plusBtn = Button(this).apply {
             text = "+"
-            textSize = 14f
+            textSize = 13f
             setAllCaps(false)
-            minimumHeight = dp(32)
-            minimumWidth = dp(42)
+            minimumHeight = dp(30)
+            minimumWidth = dp(40)
             setPadding(dp(6), dp(2), dp(6), dp(2))
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#2E7D32"))
@@ -864,8 +908,79 @@ class MainActivity : AppCompatActivity() {
         actionRow.addView(hotlineBtn)
         actionRow.addView(plusBtn)
 
+        val incomingBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#FFF8E1"))
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(3)
+            }
+        }
+        incomingCallBar = incomingBar
+
+        val incomingTv = TextView(this).apply {
+            text = "Incoming Call from Admin"
+            textSize = 10f
+            setTextColor(Color.parseColor("#BF360C"))
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        }
+        tvIncomingCallText = incomingTv
+
+        val acceptBtn = Button(this).apply {
+            text = "Join"
+            textSize = 10f
+            setAllCaps(false)
+            minimumHeight = dp(26)
+            setPadding(dp(6), dp(1), dp(6), dp(1))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#2E7D32"))
+            setOnClickListener {
+                hasIncomingDesktopCall = false
+                isHotlineActive = true
+                tvTokenLogInfo?.text = "Joined incoming call from $incomingCallerLabel"
+                refreshModeAndRoleButtons()
+            }
+        }
+        btnAcceptIncoming = acceptBtn
+
+        val dismissBtn = Button(this).apply {
+            text = "Close"
+            textSize = 10f
+            setAllCaps(false)
+            minimumHeight = dp(26)
+            setPadding(dp(6), dp(1), dp(6), dp(1))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#C62828"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(4)
+            }
+            setOnClickListener {
+                hasIncomingDesktopCall = false
+                incomingCallerLabel = ""
+                refreshModeAndRoleButtons()
+            }
+        }
+        btnDismissIncoming = dismissBtn
+
+        incomingBar.addView(incomingTv)
+        incomingBar.addView(acceptBtn)
+        incomingBar.addView(dismissBtn)
+
         container.addView(subRow)
         container.addView(actionRow)
+        container.addView(incomingBar)
         outerParent.addView(container, insertIndex.coerceAtMost(outerParent.childCount))
     }
 
@@ -874,7 +989,7 @@ class MainActivity : AppCompatActivity() {
             text = label
             textSize = 10f
             setAllCaps(false)
-            minimumHeight = dp(30)
+            minimumHeight = dp(28)
             setPadding(dp(2), dp(2), dp(2), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 0,
@@ -1004,6 +1119,29 @@ class MainActivity : AppCompatActivity() {
 
         Thread {
             DesktopSyncClient.postJsonEndpoint(DESKTOP_CONFERENCE_LINK_URL, payload)
+        }.start()
+    }
+
+    private fun pollIncomingDesktopCallAsync() {
+        val idVal = activeSessionId ?: return
+        Thread {
+            val incoming = DesktopSyncClient.pollIncomingCall(idVal)
+            runOnUiThread {
+                if (!isSessionActive) return@runOnUiThread
+                if (incoming != null) {
+                    val caller = incoming.optString("caller").ifBlank {
+                        incoming.optString("from").ifBlank { "Admin Desk" }
+                    }
+                    val callType = incoming.optString("type").ifBlank { "Hotline / Walkie" }
+                    hasIncomingDesktopCall = true
+                    incomingCallerLabel = "$caller ($callType)"
+                    tvIncomingCallText?.text = "Incoming: $incomingCallerLabel"
+                } else {
+                    hasIncomingDesktopCall = false
+                    incomingCallerLabel = ""
+                }
+                refreshModeAndRoleButtons()
+            }
         }.start()
     }
 
@@ -1463,6 +1601,8 @@ class MainActivity : AppCompatActivity() {
         btnPlusConference?.setBackgroundColor(
             if (isConferenceLinked) Color.parseColor("#EF6C00") else Color.parseColor("#2E7D32")
         )
+
+        incomingCallBar?.visibility = if (hasIncomingDesktopCall) View.VISIBLE else View.GONE
 
         val catText = getCategoryDisplayText(dispMode, dispRole)
         tvSelectedMode?.text = if (lockSwitch) "$catText (LOCKED)" else catText
