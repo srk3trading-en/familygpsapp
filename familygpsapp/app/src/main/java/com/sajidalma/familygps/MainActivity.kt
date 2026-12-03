@@ -15,6 +15,7 @@ import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.net.ConnectivityManager
@@ -25,6 +26,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -42,6 +44,9 @@ import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -71,6 +76,7 @@ class MainActivity : AppCompatActivity() {
         private const val DESKTOP_CONFERENCE_LINK_URL = "$DESKTOP_BASE_URL/api/walkie/conference-link"
         private const val DESKTOP_INCOMING_POLL_URL = "$DESKTOP_BASE_URL/api/walkie/incoming"
         private const val DESKTOP_VOICE_CLIPS_URL = "$DESKTOP_BASE_URL/api/walkie/voice-clips"
+        private const val DESKTOP_UPLOAD_CLIP_URL = "$DESKTOP_BASE_URL/api/walkie/upload-clip"
         private const val DESKTOP_WHATSAPP_ADMIN_URL = "$DESKTOP_BASE_URL/api/whatsapp/admin-connect"
         private const val DESKTOP_HEALTH_URL = "$DESKTOP_BASE_URL/health"
         private const val SYNC_BATCH_SIZE = 25
@@ -222,6 +228,74 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        fun uploadVoiceClip(
+            audioFile: File,
+            userId: String,
+            mode: String,
+            subRole: String,
+            timeoutMs: Int = 10000
+        ): Boolean {
+            if (!audioFile.exists() || audioFile.length() == 0L) return false
+            val boundary = "----SRKWalkieBoundary${System.currentTimeMillis()}"
+            val lineEnd = "\r\n"
+            val twoHyphens = "--"
+            var conn: HttpURLConnection? = null
+            return try {
+                val url = URL(DESKTOP_UPLOAD_CLIP_URL)
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    doInput = true
+                    doOutput = true
+                    useCaches = false
+                    setRequestProperty("Connection", "Keep-Alive")
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                }
+
+                DataOutputStream(conn.outputStream).use { dos ->
+                    fun writeField(name: String, value: String) {
+                        dos.writeBytes("$twoHyphens$boundary$lineEnd")
+                        dos.writeBytes("Content-Disposition: form-data; name=\"$name\"$lineEnd$lineEnd")
+                        dos.writeBytes(value)
+                        dos.writeBytes(lineEnd)
+                    }
+
+                    writeField("user_id", userId)
+                    writeField("device_id", userId)
+                    writeField("sender", userId)
+                    writeField("target", "admin")
+                    writeField("mode", mode.lowercase(Locale.US))
+                    writeField("sub_role", subRole.lowercase(Locale.US))
+
+                    dos.writeBytes("$twoHyphens$boundary$lineEnd")
+                    dos.writeBytes(
+                        "Content-Disposition: form-data; name=\"audio\"; filename=\"${audioFile.name}\"$lineEnd"
+                    )
+                    dos.writeBytes("Content-Type: audio/mp4$lineEnd$lineEnd")
+
+                    FileInputStream(audioFile).use { fis ->
+                        val buffer = ByteArray(4096)
+                        var bytesRead = fis.read(buffer)
+                        while (bytesRead != -1) {
+                            dos.write(buffer, 0, bytesRead)
+                            bytesRead = fis.read(buffer)
+                        }
+                    }
+                    dos.writeBytes(lineEnd)
+                    dos.writeBytes("$twoHyphens$boundary$twoHyphens$lineEnd")
+                    dos.flush()
+                }
+
+                val code = conn.responseCode
+                code in 200..299
+            } catch (_: Exception) {
+                false
+            } finally {
+                conn?.disconnect()
+            }
+        }
+
         fun pollIncomingCall(userId: String, timeoutMs: Int = 2500): JSONObject? {
             if (userId.isBlank()) return null
             var conn: HttpURLConnection? = null
@@ -298,10 +372,14 @@ class MainActivity : AppCompatActivity() {
     private var isHotlineActive: Boolean = false
     private var isConferenceLinked: Boolean = false
     private var hasIncomingDesktopCall: Boolean = false
+    private var isCallJoinedActive: Boolean = false
+    private var isRecordingVoice: Boolean = false
     private var incomingCallerLabel: String = ""
     private var lastIncomingAlertKey: String = ""
     private var lastPlayedClipId: String = ""
     private var activeVoicePlayer: MediaPlayer? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var recordedAudioFile: File? = null
 
     private var isTokenActivated: Boolean = false
     private var activeToken: String? = null
@@ -348,6 +426,7 @@ class MainActivity : AppCompatActivity() {
     private var incomingCallBar: LinearLayout? = null
     private var tvIncomingCallText: TextView? = null
     private var btnAcceptIncoming: Button? = null
+    private var btnPushToTalk: Button? = null
     private var btnDismissIncoming: Button? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -355,10 +434,15 @@ class MainActivity : AppCompatActivity() {
     ) { grants ->
         val fineOk = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
         val coarseOk = grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        val micOk = grants[Manifest.permission.RECORD_AUDIO] == true
         if (!fineOk && !coarseOk) {
             tvTokenLogInfo?.text = "Permission Note: Location permission needed for GPS tracking"
         } else {
-            tvTokenLogInfo?.text = "Permission Ready: Location access granted"
+            tvTokenLogInfo?.text = if (micOk) {
+                "Permission Ready: Location & Mic granted"
+            } else {
+                "Permission Ready: Location granted (Mic needed to talk)"
+            }
             if (isSessionActive) {
                 startGpsUpdates()
             }
@@ -655,6 +739,7 @@ class MainActivity : AppCompatActivity() {
         btnStopTracking.setOnClickListener {
             uiHandler.removeCallbacks(syncTicker)
             stopGpsUpdates()
+            stopRecordingAndUpload(discard = true)
             releaseVoicePlayer()
 
             val sessionUser = activeSessionId ?: etDeviceId.text.toString().trim()
@@ -713,6 +798,8 @@ class MainActivity : AppCompatActivity() {
             isHotlineActive = false
             isConferenceLinked = false
             hasIncomingDesktopCall = false
+            isCallJoinedActive = false
+            isRecordingVoice = false
             incomingCallerLabel = ""
             lastIncomingAlertKey = ""
             lastPlayedClipId = ""
@@ -755,17 +842,16 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = true
 
-            val streams = listOf(AudioManager.STREAM_ALARM, AudioManager.STREAM_MUSIC)
+            val streams = listOf(
+                AudioManager.STREAM_ALARM,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.STREAM_RING
+            )
             for (stream in streams) {
                 val maxVol = audioManager.getStreamMaxVolume(stream)
-                val currVol = audioManager.getStreamVolume(stream)
-                if (maxVol > 0 && currVol < (maxVol * 0.85).toInt()) {
+                if (maxVol > 0) {
                     try {
-                        audioManager.setStreamVolume(
-                            stream,
-                            (maxVol * 0.90).toInt().coerceAtLeast(1),
-                            0
-                        )
+                        audioManager.setStreamVolume(stream, maxVol, 0)
                     } catch (_: Exception) {
                     }
                 }
@@ -780,12 +866,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 boostSpeakerVolumes()
                 toneGen = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-                toneGen.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 450)
-                Thread.sleep(550L)
-                toneGen.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 450)
-                Thread.sleep(550L)
-                toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 550)
-                Thread.sleep(600L)
+                repeat(3) {
+                    toneGen.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 500)
+                    Thread.sleep(580L)
+                }
+                toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 600)
+                Thread.sleep(650L)
             } catch (_: Exception) {
                 try {
                     val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -799,7 +885,7 @@ class MainActivity : AppCompatActivity() {
                             .build()
                     }
                     ringtone?.play()
-                    Thread.sleep(1500L)
+                    Thread.sleep(1600L)
                     ringtone?.stop()
                 } catch (_: Exception) {
                 }
@@ -830,6 +916,117 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun ensureMicPermission(): Boolean {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            try {
+                permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            } catch (_: Exception) {
+            }
+            tvTokenLogInfo?.text = "Mic permission required — allow and hold Talk button"
+            return false
+        }
+        return true
+    }
+
+    private fun startVoiceRecording() {
+        if (isRecordingVoice) return
+        if (!ensureMicPermission()) return
+
+        try {
+            val outFile = File(cacheDir, "walkie_talk_${System.currentTimeMillis()}.m4a")
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(64000)
+                setAudioSamplingRate(22050)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+
+            mediaRecorder = recorder
+            recordedAudioFile = outFile
+            isRecordingVoice = true
+            tvTokenLogInfo?.text = "Recording voice... release Talk to send to Admin"
+            refreshModeAndRoleButtons()
+        } catch (_: Exception) {
+            isRecordingVoice = false
+            mediaRecorder = null
+            recordedAudioFile = null
+            tvTokenLogInfo?.text = "Mic start failed — check microphone permission"
+            refreshModeAndRoleButtons()
+        }
+    }
+
+    private fun stopRecordingAndUpload(discard: Boolean = false) {
+        val recorder = mediaRecorder
+        val file = recordedAudioFile
+        mediaRecorder = null
+        recordedAudioFile = null
+        val wasRecording = isRecordingVoice
+        isRecordingVoice = false
+
+        if (recorder != null) {
+            try {
+                recorder.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                recorder.reset()
+                recorder.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        if (!wasRecording || file == null) {
+            refreshModeAndRoleButtons()
+            return
+        }
+
+        if (discard || !file.exists() || file.length() < 200L) {
+            try {
+                file.delete()
+            } catch (_: Exception) {
+            }
+            refreshModeAndRoleButtons()
+            return
+        }
+
+        val senderId = activeSessionId ?: "Aiman"
+        val modeVal = activeSessionMode ?: selectedMode
+        val roleVal = activeSessionSubRole ?: selectedSubRole
+
+        tvTokenLogInfo?.text = "Sending voice message to Admin..."
+        refreshModeAndRoleButtons()
+
+        Thread {
+            val sent = DesktopSyncClient.uploadVoiceClip(file, senderId, modeVal, roleVal)
+            try {
+                file.delete()
+            } catch (_: Exception) {
+            }
+            runOnUiThread {
+                tvTokenLogInfo?.text = if (sent) {
+                    "Voice clip sent to Admin ($senderId)"
+                } else {
+                    "Voice upload failed — check server /api/walkie/upload-clip"
+                }
+            }
+        }.start()
+    }
+
     private fun playVoiceClipUrl(rawUrl: String, senderLabel: String) {
         if (rawUrl.isBlank()) return
         val fullUrl = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
@@ -847,7 +1044,7 @@ class MainActivity : AppCompatActivity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                         setAudioAttributes(
                             AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setUsage(AudioAttributes.USAGE_ALARM)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build()
                         )
@@ -1122,14 +1319,41 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val callerNow = incomingCallerLabel.ifBlank { "Admin" }
                 hasIncomingDesktopCall = false
+                isCallJoinedActive = true
                 isHotlineActive = true
                 playConnectedVoiceTone()
-                tvTokenLogInfo?.text = "Joined incoming call from $callerNow (Speaker Active)"
+                tvTokenLogInfo?.text = "Call connected with $callerNow — hold Talk to speak"
                 refreshModeAndRoleButtons()
                 pollLatestVoiceClipAsync()
             }
         }
         btnAcceptIncoming = acceptBtn
+
+        val pttBtn = Button(this).apply {
+            text = "Hold Talk"
+            textSize = 10f
+            setAllCaps(false)
+            minimumHeight = dp(26)
+            setPadding(dp(8), dp(1), dp(8), dp(1))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1565C0"))
+            visibility = View.GONE
+            setOnTouchListener { view, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startVoiceRecording()
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        stopRecordingAndUpload(discard = false)
+                        view.performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        btnPushToTalk = pttBtn
 
         val dismissBtn = Button(this).apply {
             text = "Close"
@@ -1147,7 +1371,9 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 hasIncomingDesktopCall = false
+                isCallJoinedActive = false
                 incomingCallerLabel = ""
+                stopRecordingAndUpload(discard = true)
                 releaseVoicePlayer()
                 refreshModeAndRoleButtons()
             }
@@ -1156,6 +1382,7 @@ class MainActivity : AppCompatActivity() {
 
         incomingBar.addView(incomingTv)
         incomingBar.addView(acceptBtn)
+        incomingBar.addView(pttBtn)
         incomingBar.addView(dismissBtn)
 
         container.addView(subRow)
@@ -1224,8 +1451,11 @@ class MainActivity : AppCompatActivity() {
         val roleVal = activeSessionSubRole ?: selectedSubRole
         val tokVal = activeToken ?: ""
         isHotlineActive = !isHotlineActive
+        isCallJoinedActive = isHotlineActive
         if (isHotlineActive) {
             playConnectedVoiceTone()
+        } else {
+            stopRecordingAndUpload(discard = true)
         }
 
         val payload = JSONObject().apply {
@@ -1245,7 +1475,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val statusMsg = if (isHotlineActive) {
-            "Hotline: Direct Admin call active ($idVal) -> 192.168.1.3:8085"
+            "Hotline: Direct Admin call active ($idVal) — hold Talk to speak"
         } else {
             "Hotline: Direct Admin call ended ($idVal)"
         }
@@ -1321,7 +1551,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     hasIncomingDesktopCall = true
                     incomingCallerLabel = "$caller ($callType)"
-                    tvIncomingCallText?.text = "Incoming: $incomingCallerLabel"
+                    if (!isCallJoinedActive) {
+                        tvIncomingCallText?.text = "Incoming: $incomingCallerLabel"
+                    }
 
                     if (callId != lastIncomingAlertKey) {
                         lastIncomingAlertKey = callId
@@ -1329,7 +1561,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else {
                     hasIncomingDesktopCall = false
-                    incomingCallerLabel = ""
+                    if (!isCallJoinedActive) {
+                        incomingCallerLabel = ""
+                    }
                     lastIncomingAlertKey = ""
                 }
                 refreshModeAndRoleButtons()
@@ -1720,6 +1954,11 @@ class MainActivity : AppCompatActivity() {
         ) {
             needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -1820,7 +2059,23 @@ class MainActivity : AppCompatActivity() {
             if (isConferenceLinked) Color.parseColor("#EF6C00") else Color.parseColor("#2E7D32")
         )
 
-        incomingCallBar?.visibility = if (hasIncomingDesktopCall) View.VISIBLE else View.GONE
+        val showCallBar = hasIncomingDesktopCall || isCallJoinedActive
+        incomingCallBar?.visibility = if (showCallBar) View.VISIBLE else View.GONE
+        btnAcceptIncoming?.visibility = if (hasIncomingDesktopCall && !isCallJoinedActive) View.VISIBLE else View.GONE
+        btnPushToTalk?.visibility = if (isCallJoinedActive) View.VISIBLE else View.GONE
+
+        if (isCallJoinedActive) {
+            tvIncomingCallText?.text = if (isRecordingVoice) {
+                "Recording... release to send"
+            } else {
+                "Live: ${incomingCallerLabel.ifBlank { "Admin" }}"
+            }
+        }
+
+        btnPushToTalk?.text = if (isRecordingVoice) "Speaking..." else "Hold Talk"
+        btnPushToTalk?.setBackgroundColor(
+            if (isRecordingVoice) Color.parseColor("#C62828") else Color.parseColor("#1565C0")
+        )
 
         val catText = getCategoryDisplayText(dispMode, dispRole)
         tvSelectedMode?.text = if (lockSwitch) "$catText (LOCKED)" else catText
@@ -1954,6 +2209,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         uiHandler.removeCallbacks(syncTicker)
         stopGpsUpdates()
+        stopRecordingAndUpload(discard = true)
         releaseVoicePlayer()
         try {
             networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
