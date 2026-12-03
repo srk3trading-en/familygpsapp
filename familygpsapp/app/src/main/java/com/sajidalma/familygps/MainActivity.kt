@@ -12,6 +12,9 @@ import android.graphics.Color
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioManager
+import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.BatteryManager
@@ -273,6 +276,7 @@ class MainActivity : AppCompatActivity() {
     private var isConferenceLinked: Boolean = false
     private var hasIncomingDesktopCall: Boolean = false
     private var incomingCallerLabel: String = ""
+    private var lastIncomingAlertKey: String = ""
 
     private var isTokenActivated: Boolean = false
     private var activeToken: String? = null
@@ -564,6 +568,7 @@ class MainActivity : AppCompatActivity() {
             activeSessionMode = selectedMode
             activeSessionSubRole = selectedSubRole
             activeSessionId = rawId
+            lastIncomingAlertKey = ""
             sessionStartMillis = System.currentTimeMillis()
             stationarySinceMillis = sessionStartMillis
             stopsCount = 0
@@ -680,6 +685,7 @@ class MainActivity : AppCompatActivity() {
             isConferenceLinked = false
             hasIncomingDesktopCall = false
             incomingCallerLabel = ""
+            lastIncomingAlertKey = ""
             activeSessionMode = null
             activeSessionSubRole = null
             activeSessionId = null
@@ -709,6 +715,25 @@ class MainActivity : AppCompatActivity() {
                 detailText = detailText,
                 systemName = systemName
             )
+        }
+    }
+
+    private fun playIncomingBellTone() {
+        try {
+            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+            toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 350)
+            uiHandler.postDelayed({
+                try {
+                    toneGen.release()
+                } catch (_: Exception) {
+                }
+            }, 450L)
+        } catch (_: Exception) {
+            try {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                RingtoneManager.getRingtone(applicationContext, uri)?.play()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -1133,12 +1158,21 @@ class MainActivity : AppCompatActivity() {
                         incoming.optString("from").ifBlank { "Admin Desk" }
                     }
                     val callType = incoming.optString("type").ifBlank { "Hotline / Walkie" }
+                    val callId = incoming.optString("call_id").ifBlank {
+                        incoming.optString("timestamp").ifBlank { "$caller|$callType" }
+                    }
                     hasIncomingDesktopCall = true
                     incomingCallerLabel = "$caller ($callType)"
                     tvIncomingCallText?.text = "Incoming: $incomingCallerLabel"
+
+                    if (callId != lastIncomingAlertKey) {
+                        lastIncomingAlertKey = callId
+                        playIncomingBellTone()
+                    }
                 } else {
                     hasIncomingDesktopCall = false
                     incomingCallerLabel = ""
+                    lastIncomingAlertKey = ""
                 }
                 refreshModeAndRoleButtons()
             }
