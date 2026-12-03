@@ -10,12 +10,13 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-    <uses-permission android:name="android:permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Walkie-Talkie Audio Permissions (Ready for Next Phase) -->
+    <!-- Walkie-Talkie & WhatsApp / Admin Audio Permissions -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <application
         android:allowBackup="false"
@@ -43,3 +44,6 @@
 
     </application>
 </manifest>
+```[cite: 9]
+
+یہاں رک جاتے ہیں — آپ **`androidManifest.xml`** سیو اور کمپائل کر کے بتائیں کہ یہ بغیر کسی ایرر کے چل گئی ہے یا نہیں، پھر ہم اگلی فائل پر چلیں گے۔
