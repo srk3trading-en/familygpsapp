@@ -388,4 +388,3 @@ class LocationService : Service() {
         }
     }
 }
-```[cite: 7]
