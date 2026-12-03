@@ -12,11 +12,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Walkie-Talkie & WhatsApp / Admin Audio Permissions -->
+    <!-- Walkie-Talkie Audio Permissions -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <application
         android:allowBackup="false"
@@ -32,7 +31,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android:intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
@@ -44,6 +43,6 @@
 
     </application>
 </manifest>
-```[cite: 9]
+```[cite: 8]
 
-یہاں رک جاتے ہیں — آپ **`androidManifest.xml`** سیو اور کمپائل کر کے بتائیں کہ یہ بغیر کسی ایرر کے چل گئی ہے یا نہیں، پھر ہم اگلی فائل پر چلیں گے۔
+یہاں رک جاتے ہیں — اسے سیو اور بلڈ کر کے بتائیں کہ `processDebugMainManifest` کا ایرر ختم ہوا یا نہیں[cite: 11]؟
