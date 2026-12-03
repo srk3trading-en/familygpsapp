@@ -19,13 +19,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,11 +49,11 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val MODE_OFFICE = "Office"
-        const val MODE_HOME = "Home"
+        const val MODE_PERSONAL = "Personal"
 
         const val ROLE_BOOKER = "Booker"
-        const val ROLE_SUPPLIER = "Supplier"
-        const val ROLE_VAN = "Van"
+        const val ROLE_SUPPLIERS = "Suppliers"
+        const val ROLE_VAN_SUPPLIERS = "Van Suppliers"
         const val ROLE_FAMILY = "Family"
 
         private const val PREFS_NAME = "srk_gps_offline_prefs"
@@ -231,6 +234,7 @@ class MainActivity : AppCompatActivity() {
     private var activeSessionSubRole: String? = null
     private var activeSessionId: String? = null
     private var isSessionActive: Boolean = false
+    private var isWalkieAdminCallActive: Boolean = false
 
     private var isTokenActivated: Boolean = false
     private var activeToken: String? = null
@@ -264,6 +268,15 @@ class MainActivity : AppCompatActivity() {
     private var tvLastSync: TextView? = null
     private var tvBatteryInfo: TextView? = null
     private var tvStayAndDirection: TextView? = null
+
+    private var btnModeOffice: Button? = null
+    private var btnModePersonal: Button? = null
+    private var subRoleContainer: LinearLayout? = null
+    private var btnSubFamily: Button? = null
+    private var btnSubBooker: Button? = null
+    private var btnSubSuppliers: Button? = null
+    private var btnSubVanSuppliers: Button? = null
+    private var btnWalkieAdmin: Button? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -305,14 +318,14 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         ivArrowIcon?.cameraDistance = 8000f * density
 
-        val btnModeOffice = findViewById<Button?>(R.id.btnModeOffice)
-        val btnModeFamily = findViewById<Button?>(R.id.btnModeFamily)
+        btnModeOffice = findViewById(R.id.btnModeOffice)
+        btnModePersonal = findViewById(R.id.btnModeFamily)
         tvSelectedMode = findViewById(R.id.tvSelectedMode)
 
         btnModeOffice?.visibility = View.VISIBLE
-        btnModeFamily?.visibility = View.VISIBLE
-        btnModeOffice?.text = "Office"
-        btnModeFamily?.text = "Personal"
+        btnModePersonal?.visibility = View.VISIBLE
+        btnModeOffice?.text = MODE_OFFICE
+        btnModePersonal?.text = MODE_PERSONAL
 
         val etDeviceId = findViewById<EditText>(R.id.etDeviceId)
         val tvReceivedToken = findViewById<TextView>(R.id.tvReceivedToken)
@@ -332,46 +345,47 @@ class MainActivity : AppCompatActivity() {
         val btnStartTracking = findViewById<Button>(R.id.btnStartTracking)
         val btnStopTracking = findViewById<Button>(R.id.btnStopTracking)
 
+        shrinkLayoutToFitOneScreen(
+            etDeviceId = etDeviceId,
+            etToken = etToken,
+            btnPasteToken = btnPasteToken,
+            btnVerifyToken = btnVerifyToken,
+            btnStartTracking = btnStartTracking,
+            btnStopTracking = btnStopTracking
+        )
+
+        injectRoleAndWalkieButtonsDirectlyBelowModeButtons(
+            modeButtonView = btnModeOffice ?: tvSelectedMode,
+            etDeviceId = etDeviceId,
+            etToken = etToken,
+            tvReceivedToken = tvReceivedToken
+        )
+
         requestRequiredPermissionsIfNeeded()
         registerNetworkMonitor()
         checkServerStatusAsync()
 
         tvReceivedToken.text = "Enter ID first to generate token"
-        refreshModeButtonsState(btnModeOffice, btnModeFamily)
+        refreshModeAndRoleButtons()
 
         btnModeOffice?.setOnClickListener {
-            cycleOfficeSubRoleIfAlreadySelected()
+            selectedSubRole = ROLE_BOOKER
             handleModeSelection(
                 targetMode = MODE_OFFICE,
                 etDeviceId = etDeviceId,
                 etToken = etToken,
-                tvReceivedToken = tvReceivedToken,
-                btnModeOffice = btnModeOffice,
-                btnModeFamily = btnModeFamily
+                tvReceivedToken = tvReceivedToken
             )
         }
 
-        btnModeFamily?.setOnClickListener {
+        btnModePersonal?.setOnClickListener {
             selectedSubRole = ROLE_FAMILY
             handleModeSelection(
-                targetMode = MODE_HOME,
+                targetMode = MODE_PERSONAL,
                 etDeviceId = etDeviceId,
                 etToken = etToken,
-                tvReceivedToken = tvReceivedToken,
-                btnModeOffice = btnModeOffice,
-                btnModeFamily = btnModeFamily
+                tvReceivedToken = tvReceivedToken
             )
-        }
-
-        tvSelectedMode?.setOnClickListener {
-            if (isSessionActive) return@setOnClickListener
-            if (selectedMode == MODE_OFFICE) {
-                cycleOfficeSubRoleIfAlreadySelected()
-            } else {
-                selectedSubRole = ROLE_FAMILY
-            }
-            refreshModeButtonsState(btnModeOffice, btnModeFamily)
-            tvTokenLogInfo?.text = "Role Selected: ${getCategoryDisplayText(selectedMode, selectedSubRole)}"
         }
 
         setDisconnectedState(
@@ -510,7 +524,7 @@ class MainActivity : AppCompatActivity() {
             stationarySinceMillis = sessionStartMillis
             stopsCount = 0
             etDeviceId.isEnabled = false
-            refreshModeButtonsState(btnModeOffice, btnModeFamily)
+            refreshModeAndRoleButtons()
 
             connectWalkieAndWhatsAppToAdmin(
                 userId = rawId,
@@ -617,6 +631,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             isSessionActive = false
+            isWalkieAdminCallActive = false
             activeSessionMode = null
             activeSessionSubRole = null
             activeSessionId = null
@@ -625,7 +640,7 @@ class MainActivity : AppCompatActivity() {
             isTokenActivated = false
             etToken.text.clear()
             etDeviceId.isEnabled = true
-            refreshModeButtonsState(btnModeOffice, btnModeFamily)
+            refreshModeAndRoleButtons()
 
             val rawId = etDeviceId.text.toString().trim()
             if (rawId.isNotEmpty()) {
@@ -649,6 +664,273 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun shrinkLayoutToFitOneScreen(
+        etDeviceId: EditText,
+        etToken: EditText,
+        btnPasteToken: Button,
+        btnVerifyToken: Button,
+        btnStartTracking: Button,
+        btnStopTracking: Button
+    ) {
+        val rootView = findViewById<View?>(android.R.id.content) as? ViewGroup ?: return
+        compactViewTree(rootView)
+
+        statusBanner?.minimumHeight = dp(46)
+        statusBanner?.setPadding(dp(10), dp(6), dp(10), dp(6))
+        tvGpsStatus?.textSize = 13f
+        tvStatusDetail?.textSize = 11f
+        ivArrowIcon?.layoutParams?.let { lp ->
+            lp.width = dp(28)
+            lp.height = dp(28)
+            ivArrowIcon?.layoutParams = lp
+        }
+
+        btnModeOffice?.minimumHeight = dp(34)
+        btnModePersonal?.minimumHeight = dp(34)
+        btnModeOffice?.setPadding(dp(6), dp(2), dp(6), dp(2))
+        btnModePersonal?.setPadding(dp(6), dp(2), dp(6), dp(2))
+        btnModeOffice?.textSize = 12f
+        btnModePersonal?.textSize = 12f
+
+        etDeviceId.minHeight = dp(34)
+        etDeviceId.setPadding(dp(8), dp(4), dp(8), dp(4))
+        etDeviceId.textSize = 12f
+
+        etToken.minHeight = dp(34)
+        etToken.setPadding(dp(8), dp(4), dp(8), dp(4))
+        etToken.textSize = 12f
+
+        btnPasteToken.minimumHeight = dp(34)
+        btnPasteToken.setPadding(dp(8), dp(2), dp(8), dp(2))
+        btnPasteToken.textSize = 11f
+
+        btnVerifyToken.minimumHeight = dp(34)
+        btnVerifyToken.setPadding(dp(8), dp(2), dp(8), dp(2))
+        btnVerifyToken.textSize = 11f
+
+        tvTokenLogInfo?.textSize = 10f
+        tvLastSync?.textSize = 10f
+        tvBatteryInfo?.textSize = 10f
+        tvStayAndDirection?.textSize = 10f
+
+        btnStartTracking.minimumHeight = dp(38)
+        btnStartTracking.setPadding(dp(8), dp(4), dp(8), dp(4))
+        btnStartTracking.textSize = 12f
+
+        btnStopTracking.minimumHeight = dp(38)
+        btnStopTracking.setPadding(dp(8), dp(4), dp(8), dp(4))
+        btnStopTracking.textSize = 12f
+    }
+
+    private fun compactViewTree(view: View) {
+        if (view is ScrollView) {
+            view.setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        val lp = view.layoutParams
+        if (lp is ViewGroup.MarginLayoutParams) {
+            lp.topMargin = minOf(lp.topMargin, dp(3))
+            lp.bottomMargin = minOf(lp.bottomMargin, dp(3))
+            view.layoutParams = lp
+        }
+        if (view is LinearLayout && view !== statusBanner) {
+            view.setPadding(
+                minOf(view.paddingLeft, dp(6)),
+                minOf(view.paddingTop, dp(4)),
+                minOf(view.paddingRight, dp(6)),
+                minOf(view.paddingBottom, dp(4))
+            )
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                compactViewTree(view.getChildAt(i))
+            }
+        }
+    }
+
+    private fun injectRoleAndWalkieButtonsDirectlyBelowModeButtons(
+        modeButtonView: View?,
+        etDeviceId: EditText,
+        etToken: EditText,
+        tvReceivedToken: TextView
+    ) {
+        val modeRowGroup = modeButtonView?.parent as? ViewGroup ?: return
+        val outerParent = modeRowGroup.parent as? ViewGroup ?: return
+        val modeRowIndex = outerParent.indexOfChild(modeRowGroup)
+        val insertIndex = if (modeRowIndex >= 0) modeRowIndex + 1 else outerParent.childCount
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            }
+        }
+        subRoleContainer = container
+
+        val subRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val familyBtn = createCompactSubRoleButton(ROLE_FAMILY) {
+            selectedSubRole = ROLE_FAMILY
+            onRoleButtonPressed(etDeviceId, etToken, tvReceivedToken)
+        }
+        val bookerBtn = createCompactSubRoleButton(ROLE_BOOKER) {
+            selectedSubRole = ROLE_BOOKER
+            onRoleButtonPressed(etDeviceId, etToken, tvReceivedToken)
+        }
+        val suppliersBtn = createCompactSubRoleButton(ROLE_SUPPLIERS) {
+            selectedSubRole = ROLE_SUPPLIERS
+            onRoleButtonPressed(etDeviceId, etToken, tvReceivedToken)
+        }
+        val vanSuppliersBtn = createCompactSubRoleButton("Van") {
+            selectedSubRole = ROLE_VAN_SUPPLIERS
+            onRoleButtonPressed(etDeviceId, etToken, tvReceivedToken)
+        }
+
+        btnSubFamily = familyBtn
+        btnSubBooker = bookerBtn
+        btnSubSuppliers = suppliersBtn
+        btnSubVanSuppliers = vanSuppliersBtn
+
+        subRow.addView(familyBtn)
+        subRow.addView(bookerBtn)
+        subRow.addView(suppliersBtn)
+        subRow.addView(vanSuppliersBtn)
+
+        val walkieBtn = Button(this).apply {
+            text = "Walkie-Talkie -> Admin Only"
+            textSize = 11f
+            setAllCaps(false)
+            minimumHeight = dp(32)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1565C0"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+            }
+            setOnClickListener {
+                triggerWalkieTalkieToAdminOnly(etDeviceId)
+            }
+        }
+        btnWalkieAdmin = walkieBtn
+
+        container.addView(subRow)
+        container.addView(walkieBtn)
+        outerParent.addView(container, insertIndex.coerceAtMost(outerParent.childCount))
+    }
+
+    private fun createCompactSubRoleButton(label: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 10f
+            setAllCaps(false)
+            minimumHeight = dp(30)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginStart = dp(2)
+                marginEnd = dp(2)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun onRoleButtonPressed(
+        etDeviceId: EditText,
+        etToken: EditText,
+        tvReceivedToken: TextView
+    ) {
+        if (isSessionActive) {
+            Toast.makeText(
+                this,
+                "Active session locked (${getCategoryDisplayText(activeSessionMode ?: selectedMode, activeSessionSubRole ?: selectedSubRole)}). Disconnect first.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        activeToken = null
+        isTokenActivated = false
+        etToken.text.clear()
+        generatedToken = ""
+        val idVal = etDeviceId.text.toString().trim()
+        if (idVal.isNotEmpty()) {
+            generatedToken = generateLocalToken(idVal, selectedMode, selectedSubRole)
+            tvReceivedToken.text = generatedToken
+        } else {
+            tvReceivedToken.text = "Enter ID for ${getCategoryDisplayText(selectedMode, selectedSubRole)} to generate token"
+        }
+        tvTokenLogInfo?.text = "Selected: ${getCategoryDisplayText(selectedMode, selectedSubRole)}"
+        refreshModeAndRoleButtons()
+    }
+
+    private fun triggerWalkieTalkieToAdminOnly(etDeviceId: EditText) {
+        val idVal = activeSessionId ?: etDeviceId.text.toString().trim()
+        if (idVal.isEmpty()) {
+            etDeviceId.error = "Enter ID first"
+            tvTokenLogInfo?.text = "Walkie-Talkie: Enter ID to connect to Admin"
+            return
+        }
+        etDeviceId.error = null
+
+        val modeVal = activeSessionMode ?: selectedMode
+        val roleVal = activeSessionSubRole ?: selectedSubRole
+        val tokVal = activeToken ?: ""
+        isWalkieAdminCallActive = !isWalkieAdminCallActive
+
+        val payload = JSONObject().apply {
+            put("user_id", idVal)
+            put("device_id", idVal)
+            put("mode", modeVal.lowercase(Locale.US))
+            put("sub_role", roleVal.lowercase(Locale.US))
+            put("token", tokVal)
+            put("server_ip", "192.168.1.3")
+            put("server_port", 8085)
+            put("channel", "walkie_talkie")
+            put("call_state", if (isWalkieAdminCallActive) "calling_admin" else "standby")
+            put("target", "admin_only")
+            put("admin_only", true)
+            put("broadcast_allowed", false)
+        }
+
+        val statusMsg = if (isWalkieAdminCallActive) {
+            "Walkie-Talkie: Calling ADMIN ONLY ($idVal) -> 192.168.1.3:8085"
+        } else {
+            "Walkie-Talkie: Admin call ended ($idVal)"
+        }
+        tvTokenLogInfo?.text = statusMsg
+        refreshModeAndRoleButtons()
+
+        Thread {
+            val ok = DesktopSyncClient.postAdminChannelConnect(DESKTOP_WALKIE_ADMIN_URL, payload)
+            runOnUiThread {
+                tvTokenLogInfo?.text = if (ok) {
+                    "$statusMsg [Admin Connected]"
+                } else {
+                    "$statusMsg [Queued / Server Check]"
+                }
+            }
+        }.start()
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
     private fun connectWalkieAndWhatsAppToAdmin(
         userId: String,
         mode: String,
@@ -661,6 +943,8 @@ class MainActivity : AppCompatActivity() {
             put("mode", mode.lowercase(Locale.US))
             put("sub_role", subRole.lowercase(Locale.US))
             put("token", token)
+            put("server_ip", "192.168.1.3")
+            put("server_port", 8085)
             put("target", "admin_only")
             put("admin_only", true)
             put("walkie_target", "admin")
@@ -673,20 +957,8 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun cycleOfficeSubRoleIfAlreadySelected() {
-        if (selectedMode == MODE_OFFICE) {
-            selectedSubRole = when (selectedSubRole) {
-                ROLE_BOOKER -> ROLE_SUPPLIER
-                ROLE_SUPPLIER -> ROLE_VAN
-                else -> ROLE_BOOKER
-            }
-        } else {
-            selectedSubRole = ROLE_BOOKER
-        }
-    }
-
     private fun getCategoryDisplayText(mode: String, subRole: String): String {
-        return if (mode == MODE_HOME) {
+        return if (mode == MODE_PERSONAL) {
             "Personal / $subRole"
         } else {
             "Office / $subRole"
@@ -984,8 +1256,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun generateLocalToken(rawId: String, mode: String, subRole: String): String {
         val cleanId = rawId.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "").take(8).ifEmpty { "USER" }
-        val modeTag = if (mode == MODE_HOME) "PERS" else "OFFC"
-        val roleTag = subRole.uppercase(Locale.US).take(4)
+        val modeTag = if (mode == MODE_PERSONAL) "PERS" else "OFFC"
+        val roleTag = subRole.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "").take(4)
         val suffix = (1000..9999).random()
         val mid = (System.currentTimeMillis() % 1000000).toString().padStart(6, '0')
         return "SRK3-$cleanId-$modeTag-$roleTag-$mid-$suffix"
@@ -1032,9 +1304,7 @@ class MainActivity : AppCompatActivity() {
         targetMode: String,
         etDeviceId: EditText,
         etToken: EditText,
-        tvReceivedToken: TextView,
-        btnModeOffice: Button?,
-        btnModeFamily: Button?
+        tvReceivedToken: TextView
     ) {
         if (isSessionActive && activeSessionMode != null && activeSessionMode != targetMode) {
             Toast.makeText(
@@ -1048,7 +1318,7 @@ class MainActivity : AppCompatActivity() {
 
         if (selectedMode != targetMode) {
             selectedMode = targetMode
-            selectedSubRole = if (targetMode == MODE_HOME) ROLE_FAMILY else ROLE_BOOKER
+            selectedSubRole = if (targetMode == MODE_PERSONAL) ROLE_FAMILY else ROLE_BOOKER
             activeToken = null
             isTokenActivated = false
             etToken.text.clear()
@@ -1057,25 +1327,63 @@ class MainActivity : AppCompatActivity() {
             tvReceivedToken.text = "Enter ID for ${getCategoryDisplayText(selectedMode, selectedSubRole)} to generate token"
             tvTokenLogInfo?.text = "Switched to ${getCategoryDisplayText(selectedMode, selectedSubRole)}. Enter ID & token."
         }
-        refreshModeButtonsState(btnModeOffice, btnModeFamily)
+        refreshModeAndRoleButtons()
     }
 
-    private fun refreshModeButtonsState(btnModeOffice: Button?, btnModeFamily: Button?) {
+    private fun refreshModeAndRoleButtons() {
         val lockSwitch = isSessionActive && activeSessionMode != null
-        btnModeOffice?.isEnabled = !lockSwitch || activeSessionMode == MODE_OFFICE
-        btnModeFamily?.isEnabled = !lockSwitch || activeSessionMode == MODE_HOME
-        btnModeOffice?.alpha = if (btnModeOffice?.isEnabled == true) 1.0f else 0.4f
-        btnModeFamily?.alpha = if (btnModeFamily?.isEnabled == true) 1.0f else 0.4f
-
         val dispMode = activeSessionMode ?: selectedMode
         val dispRole = activeSessionSubRole ?: selectedSubRole
-        val catText = getCategoryDisplayText(dispMode, dispRole)
-        val modeLabel = if (lockSwitch) {
-            "$catText (LOCKED)"
-        } else {
-            catText
+
+        btnModeOffice?.isEnabled = !lockSwitch || activeSessionMode == MODE_OFFICE
+        btnModePersonal?.isEnabled = !lockSwitch || activeSessionMode == MODE_PERSONAL
+        btnModeOffice?.alpha = if (btnModeOffice?.isEnabled == true) 1.0f else 0.4f
+        btnModePersonal?.alpha = if (btnModePersonal?.isEnabled == true) 1.0f else 0.4f
+
+        btnModeOffice?.setBackgroundColor(
+            if (dispMode == MODE_OFFICE) Color.parseColor("#1B5E20") else Color.parseColor("#455A64")
+        )
+        btnModeOffice?.setTextColor(Color.WHITE)
+
+        btnModePersonal?.setBackgroundColor(
+            if (dispMode == MODE_PERSONAL) Color.parseColor("#0D47A1") else Color.parseColor("#455A64")
+        )
+        btnModePersonal?.setTextColor(Color.WHITE)
+
+        val isPersonalActive = dispMode == MODE_PERSONAL
+        btnSubFamily?.visibility = if (isPersonalActive) View.VISIBLE else View.GONE
+        btnSubBooker?.visibility = if (!isPersonalActive) View.VISIBLE else View.GONE
+        btnSubSuppliers?.visibility = if (!isPersonalActive) View.VISIBLE else View.GONE
+        btnSubVanSuppliers?.visibility = if (!isPersonalActive) View.VISIBLE else View.GONE
+
+        val roleButtons = listOf(
+            btnSubFamily to ROLE_FAMILY,
+            btnSubBooker to ROLE_BOOKER,
+            btnSubSuppliers to ROLE_SUPPLIERS,
+            btnSubVanSuppliers to ROLE_VAN_SUPPLIERS
+        )
+        for ((btn, roleName) in roleButtons) {
+            btn?.isEnabled = !lockSwitch || dispRole == roleName
+            btn?.alpha = if (btn?.isEnabled == true) 1.0f else 0.4f
+            btn?.setBackgroundColor(
+                if (dispRole == roleName) Color.parseColor("#2E7D32") else Color.parseColor("#CFD8DC")
+            )
+            btn?.setTextColor(
+                if (dispRole == roleName) Color.WHITE else Color.parseColor("#102027")
+            )
         }
-        tvSelectedMode?.text = modeLabel
+
+        btnWalkieAdmin?.text = if (isWalkieAdminCallActive) {
+            "Walkie-Talkie: CALLING ADMIN ONLY (Tap to Stop)"
+        } else {
+            "Walkie-Talkie -> Admin Only"
+        }
+        btnWalkieAdmin?.setBackgroundColor(
+            if (isWalkieAdminCallActive) Color.parseColor("#C62828") else Color.parseColor("#1565C0")
+        )
+
+        val catText = getCategoryDisplayText(dispMode, dispRole)
+        tvSelectedMode?.text = if (lockSwitch) "$catText (LOCKED)" else catText
     }
 
     private fun applyVisualState() {
