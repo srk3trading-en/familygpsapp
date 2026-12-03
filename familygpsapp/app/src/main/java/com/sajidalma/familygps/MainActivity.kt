@@ -47,11 +47,19 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val MODE_OFFICE = "Office"
         const val MODE_HOME = "Home"
+
+        const val ROLE_BOOKER = "Booker"
+        const val ROLE_SUPPLIER = "Supplier"
+        const val ROLE_VAN = "Van"
+        const val ROLE_FAMILY = "Family"
+
         private const val PREFS_NAME = "srk_gps_offline_prefs"
         private const val KEY_OFFLINE_QUEUE = "offline_queue_json"
         private const val DESKTOP_BASE_URL = "http://192.168.1.3:8085"
         private const val DESKTOP_SYNC_URL = "$DESKTOP_BASE_URL/api/sync"
         private const val DESKTOP_BOOKER_RETURN_URL = "$DESKTOP_BASE_URL/api/booker_return"
+        private const val DESKTOP_WALKIE_ADMIN_URL = "$DESKTOP_BASE_URL/api/walkie/admin-connect"
+        private const val DESKTOP_WHATSAPP_ADMIN_URL = "$DESKTOP_BASE_URL/api/whatsapp/admin-connect"
         private const val DESKTOP_HEALTH_URL = "$DESKTOP_BASE_URL/health"
         private const val SYNC_BATCH_SIZE = 25
     }
@@ -187,10 +195,40 @@ class MainActivity : AppCompatActivity() {
                 conn?.disconnect()
             }
         }
+
+        fun postAdminChannelConnect(endpoint: String, payload: JSONObject, timeoutMs: Int = 5000): Boolean {
+            var conn: HttpURLConnection? = null
+            return try {
+                val url = URL(endpoint)
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Connection", "close")
+                }
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload.toString())
+                    writer.flush()
+                }
+
+                val code = conn.responseCode
+                code in 200..299
+            } catch (_: Exception) {
+                false
+            } finally {
+                conn?.disconnect()
+            }
+        }
     }
 
     private var selectedMode: String = MODE_OFFICE
+    private var selectedSubRole: String = ROLE_BOOKER
     private var activeSessionMode: String? = null
+    private var activeSessionSubRole: String? = null
     private var activeSessionId: String? = null
     private var isSessionActive: Boolean = false
 
@@ -273,7 +311,8 @@ class MainActivity : AppCompatActivity() {
 
         btnModeOffice?.visibility = View.VISIBLE
         btnModeFamily?.visibility = View.VISIBLE
-        btnModeFamily?.text = MODE_HOME
+        btnModeOffice?.text = "Office"
+        btnModeFamily?.text = "Personal"
 
         val etDeviceId = findViewById<EditText>(R.id.etDeviceId)
         val tvReceivedToken = findViewById<TextView>(R.id.tvReceivedToken)
@@ -301,6 +340,7 @@ class MainActivity : AppCompatActivity() {
         refreshModeButtonsState(btnModeOffice, btnModeFamily)
 
         btnModeOffice?.setOnClickListener {
+            cycleOfficeSubRoleIfAlreadySelected()
             handleModeSelection(
                 targetMode = MODE_OFFICE,
                 etDeviceId = etDeviceId,
@@ -312,6 +352,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnModeFamily?.setOnClickListener {
+            selectedSubRole = ROLE_FAMILY
             handleModeSelection(
                 targetMode = MODE_HOME,
                 etDeviceId = etDeviceId,
@@ -322,8 +363,19 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        tvSelectedMode?.setOnClickListener {
+            if (isSessionActive) return@setOnClickListener
+            if (selectedMode == MODE_OFFICE) {
+                cycleOfficeSubRoleIfAlreadySelected()
+            } else {
+                selectedSubRole = ROLE_FAMILY
+            }
+            refreshModeButtonsState(btnModeOffice, btnModeFamily)
+            tvTokenLogInfo?.text = "Role Selected: ${getCategoryDisplayText(selectedMode, selectedSubRole)}"
+        }
+
         setDisconnectedState(
-            detailText = "$systemName ($selectedMode) | Please enter the ID",
+            detailText = "$systemName (${getCategoryDisplayText(selectedMode, selectedSubRole)}) | Please enter the ID",
             systemName = systemName
         )
         updateBatteryAndInfo(batteryView, stayView)
@@ -337,9 +389,9 @@ class MainActivity : AppCompatActivity() {
                 tokenLogView.text = "Token Audit: Disconnect $activeSessionMode session first"
                 return@setOnClickListener
             }
-            generatedToken = generateLocalToken(rawId, selectedMode)
+            generatedToken = generateLocalToken(rawId, selectedMode, selectedSubRole)
             tvReceivedToken.text = generatedToken
-            tokenLogView.text = "Token Audit: New $selectedMode token ready"
+            tokenLogView.text = "Token Audit: New ${getCategoryDisplayText(selectedMode, selectedSubRole)} token ready"
         }
 
         btnPasteToken.setOnClickListener {
@@ -353,13 +405,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (generatedToken.isBlank()) {
-                generatedToken = generateLocalToken(rawId, selectedMode)
+                generatedToken = generateLocalToken(rawId, selectedMode, selectedSubRole)
             }
 
             if (!usedTokens.contains(generatedToken)) {
                 tvReceivedToken.text = generatedToken
                 etToken.setText(generatedToken)
-                tokenLogView.text = "Token Audit: $selectedMode token pasted"
+                tokenLogView.text = "Token Audit: ${getCategoryDisplayText(selectedMode, selectedSubRole)} token pasted"
             } else {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
@@ -367,10 +419,10 @@ class MainActivity : AppCompatActivity() {
                     etToken.setText(clipText)
                     tokenLogView.text = "Token Audit: Clipboard token pasted"
                 } else {
-                    generatedToken = generateLocalToken(rawId, selectedMode)
+                    generatedToken = generateLocalToken(rawId, selectedMode, selectedSubRole)
                     tvReceivedToken.text = generatedToken
                     etToken.setText(generatedToken)
-                    tokenLogView.text = "Token Audit: Fresh single-use $selectedMode token pasted"
+                    tokenLogView.text = "Token Audit: Fresh single-use token pasted"
                 }
             }
         }
@@ -400,7 +452,7 @@ class MainActivity : AppCompatActivity() {
 
             if (usedTokens.contains(tokenValue)) {
                 etToken.text.clear()
-                generatedToken = generateLocalToken(rawId, selectedMode)
+                generatedToken = generateLocalToken(rawId, selectedMode, selectedSubRole)
                 tvReceivedToken.text = generatedToken
                 tokenLogView.text = "Token Audit: Already used. New token generated"
                 return@setOnClickListener
@@ -412,12 +464,12 @@ class MainActivity : AppCompatActivity() {
             generatedToken = ""
 
             etToken.text.clear()
-            tvReceivedToken.text = "$systemName ($selectedMode) Token Ready"
+            tvReceivedToken.text = "$systemName (${getCategoryDisplayText(selectedMode, selectedSubRole)}) Token Ready"
 
             val currentTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-            val label = resolveDisplayLabel(rawId, selectedMode)
+            val label = resolveDisplayLabel(rawId, selectedMode, selectedSubRole)
             tvStatusDetail?.text = "$label | Token Verified"
-            tokenLogView.text = "Token Audit: Verified at $currentTime ($selectedMode)"
+            tokenLogView.text = "Token Audit: Verified at $currentTime"
             lastSyncView.text = "Last Sync: $currentTime"
         }
 
@@ -440,18 +492,19 @@ class MainActivity : AppCompatActivity() {
             val currentTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
             if (!isTokenActivated || activeToken.isNullOrBlank()) {
-                val freshToken = generateLocalToken(rawId, selectedMode)
+                val freshToken = generateLocalToken(rawId, selectedMode, selectedSubRole)
                 usedTokens.add(freshToken)
                 activeToken = freshToken
                 isTokenActivated = true
                 generatedToken = ""
                 etToken.text.clear()
-                tvReceivedToken.text = "$systemName ($selectedMode) Active Session Locked"
-                tokenLogView.text = "Token Audit: Auto-activated at $currentTime ($selectedMode)"
+                tvReceivedToken.text = "$systemName (${getCategoryDisplayText(selectedMode, selectedSubRole)}) Active Session Locked"
+                tokenLogView.text = "Token Audit: Auto-activated at $currentTime"
             }
 
             isSessionActive = true
             activeSessionMode = selectedMode
+            activeSessionSubRole = selectedSubRole
             activeSessionId = rawId
             sessionStartMillis = System.currentTimeMillis()
             stationarySinceMillis = sessionStartMillis
@@ -459,12 +512,19 @@ class MainActivity : AppCompatActivity() {
             etDeviceId.isEnabled = false
             refreshModeButtonsState(btnModeOffice, btnModeFamily)
 
+            connectWalkieAndWhatsAppToAdmin(
+                userId = rawId,
+                mode = selectedMode,
+                subRole = selectedSubRole,
+                token = activeToken ?: ""
+            )
+
             startGpsUpdates()
 
             isConnectingState = true
             statusBanner?.setBackgroundColor(Color.parseColor("#EF6C00"))
-            tvGpsStatus?.text = "GPS: CONNECTING ($selectedMode)..."
-            tvStatusDetail?.text = "${resolveDisplayLabel(rawId, selectedMode)} | Connecting..."
+            tvGpsStatus?.text = "GPS: CONNECTING (${getCategoryDisplayText(selectedMode, selectedSubRole)})..."
+            tvStatusDetail?.text = "${resolveDisplayLabel(rawId, selectedMode, selectedSubRole)} | Connecting..."
             applyVisualState()
 
             try {
@@ -474,6 +534,8 @@ class MainActivity : AppCompatActivity() {
                     putExtra(LocationService.EXTRA_TOKEN, activeToken)
                     putExtra("EXTRA_TELEMETRY_TOKEN", activeToken)
                     putExtra(LocationService.EXTRA_MODE, selectedMode.lowercase(Locale.US))
+                    putExtra(LocationService.EXTRA_SUB_ROLE, selectedSubRole.lowercase(Locale.US))
+                    putExtra(LocationService.EXTRA_ADMIN_ONLY, true)
                     putExtra(LocationService.EXTRA_STEPS_FROM_OFFICE, 0)
                     putExtra(LocationService.EXTRA_DWELL_MINUTES, 0)
                     putExtra(LocationService.EXTRA_STATUS, "moving")
@@ -504,6 +566,8 @@ class MainActivity : AppCompatActivity() {
 
             val sessionUser = activeSessionId ?: etDeviceId.text.toString().trim()
             val sessionTok = activeToken ?: ""
+            val sessionModeVal = activeSessionMode ?: selectedMode
+            val sessionRoleVal = activeSessionSubRole ?: selectedSubRole
             val dwellMins = if (stationarySinceMillis > 0L) {
                 ((System.currentTimeMillis() - stationarySinceMillis) / 60000L).coerceAtLeast(0L).toInt()
             } else {
@@ -523,6 +587,8 @@ class MainActivity : AppCompatActivity() {
                 val returnPayload = JSONObject().apply {
                     put("user_id", sessionUser)
                     put("device_id", sessionUser)
+                    put("mode", sessionModeVal.lowercase(Locale.US))
+                    put("sub_role", sessionRoleVal.lowercase(Locale.US))
                     put("token", sessionTok)
                     put("telemetry_token", sessionTok)
                     put("destination", "Main Depot / Return Zone")
@@ -539,6 +605,8 @@ class MainActivity : AppCompatActivity() {
                     action = LocationService.ACTION_BOOKER_RETURN
                     putExtra(LocationService.EXTRA_USER_ID, sessionUser)
                     putExtra(LocationService.EXTRA_DEVICE_ID, sessionUser)
+                    putExtra(LocationService.EXTRA_MODE, sessionModeVal.lowercase(Locale.US))
+                    putExtra(LocationService.EXTRA_SUB_ROLE, sessionRoleVal.lowercase(Locale.US))
                     putExtra(LocationService.EXTRA_TOKEN, sessionTok)
                     putExtra("EXTRA_TELEMETRY_TOKEN", sessionTok)
                     putExtra(LocationService.EXTRA_DESTINATION, "Main Depot / Return Zone")
@@ -550,6 +618,7 @@ class MainActivity : AppCompatActivity() {
 
             isSessionActive = false
             activeSessionMode = null
+            activeSessionSubRole = null
             activeSessionId = null
             isConnectingState = false
             activeToken = null
@@ -560,7 +629,7 @@ class MainActivity : AppCompatActivity() {
 
             val rawId = etDeviceId.text.toString().trim()
             if (rawId.isNotEmpty()) {
-                generatedToken = generateLocalToken(rawId, selectedMode)
+                generatedToken = generateLocalToken(rawId, selectedMode, selectedSubRole)
                 tvReceivedToken.text = generatedToken
             } else {
                 generatedToken = ""
@@ -568,15 +637,59 @@ class MainActivity : AppCompatActivity() {
             }
 
             val detailText = if (rawId.isNotEmpty()) {
-                "${resolveDisplayLabel(rawId, selectedMode)} | Disconnected - New Token Ready"
+                "${resolveDisplayLabel(rawId, selectedMode, selectedSubRole)} | Disconnected - New Token Ready"
             } else {
-                "$systemName ($selectedMode) | Please enter the ID"
+                "$systemName (${getCategoryDisplayText(selectedMode, selectedSubRole)}) | Please enter the ID"
             }
 
             setDisconnectedState(
                 detailText = detailText,
                 systemName = systemName
             )
+        }
+    }
+
+    private fun connectWalkieAndWhatsAppToAdmin(
+        userId: String,
+        mode: String,
+        subRole: String,
+        token: String
+    ) {
+        val payload = JSONObject().apply {
+            put("user_id", userId)
+            put("device_id", userId)
+            put("mode", mode.lowercase(Locale.US))
+            put("sub_role", subRole.lowercase(Locale.US))
+            put("token", token)
+            put("target", "admin_only")
+            put("admin_only", true)
+            put("walkie_target", "admin")
+            put("whatsapp_target", "admin")
+        }
+
+        Thread {
+            DesktopSyncClient.postAdminChannelConnect(DESKTOP_WALKIE_ADMIN_URL, payload)
+            DesktopSyncClient.postAdminChannelConnect(DESKTOP_WHATSAPP_ADMIN_URL, payload)
+        }.start()
+    }
+
+    private fun cycleOfficeSubRoleIfAlreadySelected() {
+        if (selectedMode == MODE_OFFICE) {
+            selectedSubRole = when (selectedSubRole) {
+                ROLE_BOOKER -> ROLE_SUPPLIER
+                ROLE_SUPPLIER -> ROLE_VAN
+                else -> ROLE_BOOKER
+            }
+        } else {
+            selectedSubRole = ROLE_BOOKER
+        }
+    }
+
+    private fun getCategoryDisplayText(mode: String, subRole: String): String {
+        return if (mode == MODE_HOME) {
+            "Personal / $subRole"
+        } else {
+            "Office / $subRole"
         }
     }
 
@@ -648,6 +761,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun captureAndProcessTelemetry() {
         val currentMode = activeSessionMode ?: selectedMode
+        val currentRole = activeSessionSubRole ?: selectedSubRole
         val currentId = activeSessionId ?: ""
         val currentTok = activeToken ?: ""
         val now = Date()
@@ -665,6 +779,8 @@ class MainActivity : AppCompatActivity() {
             put("device_id", currentId)
             put("deviceId", currentId)
             put("mode", currentMode.lowercase(Locale.US))
+            put("sub_role", currentRole.lowercase(Locale.US))
+            put("admin_target", "admin_only")
             put("token", currentTok)
             put("telemetry_token", currentTok)
             put("lat", lastKnownLocation?.latitude ?: 0.0)
@@ -813,6 +929,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateTelemetryText() {
         val modeName = activeSessionMode ?: selectedMode
+        val roleName = activeSessionSubRole ?: selectedSubRole
+        val catLabel = getCategoryDisplayText(modeName, roleName)
         val level = getBatteryPercentage()
         val batteryText = if (level in 0..100) "$level%" else "--%"
         val queued = getQueuedCount()
@@ -828,10 +946,10 @@ class MainActivity : AppCompatActivity() {
             val dir = formatBearing(loc.bearing)
             "${String.format(Locale.US, "%.4f", loc.latitude)}, ${String.format(Locale.US, "%.4f", loc.longitude)} ($dir)"
         } else {
-            "Waiting GPS ($modeName)"
+            "Waiting GPS ($catLabel)"
         }
 
-        tvBatteryInfo?.text = "Battery: $batteryText | Stay Log: Active"
+        tvBatteryInfo?.text = "Battery: $batteryText | Walkie/WA -> Admin"
         tvStayAndDirection?.text = if (queued > 0) {
             "Direction / Route: $gpsSummary | Queued: $queued | Dwell: ${dwellMins}m"
         } else {
@@ -842,7 +960,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateBatteryAndInfo(batteryView: TextView?, stayView: TextView?) {
         val level = getBatteryPercentage()
         val batteryText = if (level in 0..100) "$level%" else "--%"
-        batteryView?.text = "Battery: $batteryText | Stay Log: Ready"
+        batteryView?.text = "Battery: $batteryText | Walkie/WA -> Admin"
         stayView?.text = "Direction / Route: Standby"
     }
 
@@ -850,7 +968,7 @@ class MainActivity : AppCompatActivity() {
         val idText = etDeviceId.text.toString().trim()
         if (idText.isEmpty()) {
             etDeviceId.error = "Enter ID"
-            tvStatusDetail?.text = "$systemName ($selectedMode) | Please enter the ID"
+            tvStatusDetail?.text = "$systemName (${getCategoryDisplayText(selectedMode, selectedSubRole)}) | Please enter the ID"
             tvTokenLogInfo?.text = "Token Audit: Enter ID first"
             return false
         }
@@ -858,17 +976,19 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun resolveDisplayLabel(rawId: String, mode: String): String {
+    private fun resolveDisplayLabel(rawId: String, mode: String, subRole: String): String {
         val clean = rawId.trim()
-        return if (clean.isEmpty()) mode else "$clean ($mode)"
+        val cat = getCategoryDisplayText(mode, subRole)
+        return if (clean.isEmpty()) cat else "$clean ($cat)"
     }
 
-    private fun generateLocalToken(rawId: String, mode: String): String {
-        val cleanId = rawId.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "").take(10).ifEmpty { "USER" }
-        val modeTag = mode.uppercase(Locale.US).take(4)
+    private fun generateLocalToken(rawId: String, mode: String, subRole: String): String {
+        val cleanId = rawId.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "").take(8).ifEmpty { "USER" }
+        val modeTag = if (mode == MODE_HOME) "PERS" else "OFFC"
+        val roleTag = subRole.uppercase(Locale.US).take(4)
         val suffix = (1000..9999).random()
         val mid = (System.currentTimeMillis() % 1000000).toString().padStart(6, '0')
-        return "SRK3-$cleanId-$modeTag-$mid-$suffix"
+        return "SRK3-$cleanId-$modeTag-$roleTag-$mid-$suffix"
     }
 
     private fun setDisconnectedState(detailText: String, systemName: String) {
@@ -877,9 +997,9 @@ class MainActivity : AppCompatActivity() {
         moveIconToBottom()
         ivRadarSignal?.visibility = View.INVISIBLE
         statusBanner?.setBackgroundColor(Color.parseColor("#B71C1C"))
-        tvGpsStatus?.text = "GPS: DISCONNECTED ($selectedMode)"
+        tvGpsStatus?.text = "GPS: DISCONNECTED (${getCategoryDisplayText(selectedMode, selectedSubRole)})"
         tvStatusDetail?.text = detailText
-        tvTokenLogInfo?.text = "Token Audit: Ready ($systemName - $selectedMode)"
+        tvTokenLogInfo?.text = "Token Audit: Ready ($systemName - ${getCategoryDisplayText(selectedMode, selectedSubRole)})"
     }
 
     private fun requestRequiredPermissionsIfNeeded() {
@@ -928,14 +1048,14 @@ class MainActivity : AppCompatActivity() {
 
         if (selectedMode != targetMode) {
             selectedMode = targetMode
+            selectedSubRole = if (targetMode == MODE_HOME) ROLE_FAMILY else ROLE_BOOKER
             activeToken = null
             isTokenActivated = false
             etToken.text.clear()
             etDeviceId.text.clear()
             generatedToken = ""
-            tvReceivedToken.text = "Enter ID for $selectedMode to generate token"
-            tvSelectedMode?.text = "Mode: $selectedMode"
-            tvTokenLogInfo?.text = "Switched to $selectedMode mode. Enter ID & token."
+            tvReceivedToken.text = "Enter ID for ${getCategoryDisplayText(selectedMode, selectedSubRole)} to generate token"
+            tvTokenLogInfo?.text = "Switched to ${getCategoryDisplayText(selectedMode, selectedSubRole)}. Enter ID & token."
         }
         refreshModeButtonsState(btnModeOffice, btnModeFamily)
     }
@@ -946,18 +1066,24 @@ class MainActivity : AppCompatActivity() {
         btnModeFamily?.isEnabled = !lockSwitch || activeSessionMode == MODE_HOME
         btnModeOffice?.alpha = if (btnModeOffice?.isEnabled == true) 1.0f else 0.4f
         btnModeFamily?.alpha = if (btnModeFamily?.isEnabled == true) 1.0f else 0.4f
+
+        val dispMode = activeSessionMode ?: selectedMode
+        val dispRole = activeSessionSubRole ?: selectedSubRole
+        val catText = getCategoryDisplayText(dispMode, dispRole)
         val modeLabel = if (lockSwitch) {
-            "Mode: $activeSessionMode (LOCKED)"
+            "$catText (LOCKED)"
         } else {
-            "Mode: $selectedMode"
+            catText
         }
         tvSelectedMode?.text = modeLabel
     }
 
     private fun applyVisualState() {
         val currentMode = activeSessionMode ?: selectedMode
+        val currentRole = activeSessionSubRole ?: selectedSubRole
+        val catLabel = getCategoryDisplayText(currentMode, currentRole)
         val currentId = activeSessionId ?: ""
-        val label = if (currentId.isNotBlank()) resolveDisplayLabel(currentId, currentMode) else currentMode
+        val label = if (currentId.isNotBlank()) resolveDisplayLabel(currentId, currentMode, currentRole) else catLabel
 
         if (!isSessionActive) {
             stopSpin3D()
@@ -973,7 +1099,7 @@ class MainActivity : AppCompatActivity() {
             stopRadarPulse()
             ivRadarSignal?.visibility = View.INVISIBLE
             statusBanner?.setBackgroundColor(Color.parseColor("#EF6C00"))
-            tvGpsStatus?.text = "GPS: CONNECTING ($currentMode)..."
+            tvGpsStatus?.text = "GPS: CONNECTING ($catLabel)..."
             tvStatusDetail?.text = "$label | Establishing signal..."
             return
         }
@@ -985,7 +1111,7 @@ class MainActivity : AppCompatActivity() {
             ivRadarSignal?.visibility = View.INVISIBLE
             stopRadarPulse()
             statusBanner?.setBackgroundColor(Color.parseColor("#37474F"))
-            tvGpsStatus?.text = "GPS: OFFLINE BUFFER ($currentMode)"
+            tvGpsStatus?.text = "GPS: OFFLINE BUFFER ($catLabel)"
             tvStatusDetail?.text = "$label | Saving locally ($queued queued)"
         } else {
             stopSpin3D()
@@ -993,7 +1119,7 @@ class MainActivity : AppCompatActivity() {
             ivRadarSignal?.visibility = View.VISIBLE
             startRadarPulse()
             statusBanner?.setBackgroundColor(Color.parseColor("#2E7D32"))
-            tvGpsStatus?.text = "GPS: CONNECTED & TRACKING ($currentMode)"
+            tvGpsStatus?.text = "GPS: CONNECTED & TRACKING ($catLabel)"
             tvStatusDetail?.text = "$label | Synced with Desktop"
         }
     }
